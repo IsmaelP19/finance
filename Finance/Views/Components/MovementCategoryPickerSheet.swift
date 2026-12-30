@@ -55,7 +55,7 @@ struct MovementCategoryPickerSheet: View {
                         otherSection
                     }
                 }
-                .padding(.horizontal, 16)
+                .financePageMargins()
                 .padding(.top, FinanceGlassTokens.Spacing.small)
                 .padding(.bottom, FinanceGlassTokens.Spacing.xLarge)
             }

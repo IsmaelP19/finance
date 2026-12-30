@@ -188,7 +188,7 @@ struct ChartsView: View {
                         .padding(.top, 80)
                     }
                 }
-                .padding(.horizontal, 16)
+                .financePageMargins()
                 .padding(.top, 8)
                 .padding(.bottom, 28)
             }

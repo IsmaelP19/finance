@@ -66,7 +66,8 @@ struct BalanceShortfallBanner: View {
                                 .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
+                        .padding(.vertical, 16)
+                        .financePageMargins()
                     }
                     .financeGlassPageBackground()
                     .navigationTitle("Próximos \(BalanceForecastService.horizonDays) días")

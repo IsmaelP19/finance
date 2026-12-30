@@ -75,7 +75,7 @@ struct AccountDetailView: View {
                     }
                 }
             }
-            .financeGlassClearListRow(insets: rowInsets)
+            .financeGlassClearListRow(vertical: 12)
 
             AccountBalanceForecastSection(account: account)
 
@@ -84,7 +84,7 @@ struct AccountDetailView: View {
                     Text(account.notes)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .financeGlassClearListRow(insets: rowInsets)
+                .financeGlassClearListRow(vertical: 12)
             }
         }
         .financeGlassListContainer()
@@ -198,10 +198,6 @@ struct AccountDetailView: View {
         } message: {
             Text(deleteErrorMessage)
         }
-    }
-
-    private var rowInsets: EdgeInsets {
-        EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
     }
 
     private var headerDetail: String {

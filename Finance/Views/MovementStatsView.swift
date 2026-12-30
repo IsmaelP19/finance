@@ -543,8 +543,9 @@ struct MovementStatsView: View {
                         investmentsContent
                     }
                 }
-                .padding(16)
-                .padding(.bottom, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 40)
+                .financePageMargins()
                 .containerRelativeFrame(.horizontal)
             }
             .financeGlassPageBackground()

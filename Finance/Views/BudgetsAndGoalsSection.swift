@@ -136,7 +136,8 @@ struct BudgetDetailView: View {
                     summaryCard
                     categoriesBlock
                 }
-                .padding(16)
+                .padding(.vertical, 16)
+                .financePageMargins()
             }
             .financeGlassPageBackground()
             .navigationTitle("Presupuesto")
