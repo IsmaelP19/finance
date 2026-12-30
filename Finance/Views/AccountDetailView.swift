@@ -477,6 +477,12 @@ private struct InvestmentSummaryCard: View {
                     )
                 }
 
+                if let annualized = InvestmentReturnService.annualizedReturn(from: snapshots) {
+                    InvestmentAnnualizedReturnTile(
+                        result: annualized, currencyCode: currencyCode, hideBalances: hideBalances
+                    )
+                }
+
                 if let maximumReturnSnapshot {
                     InvestmentMetricTile(
                         title: "Máxima rentabilidad",

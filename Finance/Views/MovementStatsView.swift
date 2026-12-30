@@ -1035,6 +1035,16 @@ struct MovementStatsView: View {
                     )
                 }
 
+                if let annualized = InvestmentReturnService.annualizedReturn(from: filteredInvestmentSnapshots) {
+                    StatTile(
+                        title: "Rentabilidad anualizada",
+                        value: formatPercent(annualized.percent),
+                        tint: annualized.percent.isNegative ? .red : .green,
+                        secondarySubtitle: annualized.profitText(currencyCode: appCurrencyCode),
+                        subtitle: annualized.noteText
+                    )
+                }
+
                 StatTile(
                     title: "Máxima rentabilidad",
                     value: maximumReturn.map { formatPercent($0.value) } ?? "-",

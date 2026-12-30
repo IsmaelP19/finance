@@ -13,6 +13,7 @@ struct InvestmentPerformanceCard: View {
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
     let totalInvested: Decimal
     let totalMarketValue: Decimal
+    let annualizedReturn: InvestmentAnnualizedReturn?
     let maximumReturnPercent: InvestmentPeakMetric?
     let currencyCode: String
 
@@ -84,6 +85,12 @@ struct InvestmentPerformanceCard: View {
                 )
             }
 
+            if let annualizedReturn {
+                InvestmentAnnualizedReturnTile(
+                    result: annualizedReturn, currencyCode: currencyCode, hideBalances: hideBalances
+                )
+            }
+
             if let maximumReturnPercent {
                 InvestmentMetricTile(
                     title: "Máxima rentabilidad",
@@ -115,6 +122,26 @@ struct InvestmentPerformanceCard: View {
             cornerRadius: FinanceGlassTokens.Radius.hero
         )
         .padding(.horizontal)
+    }
+}
+
+struct InvestmentAnnualizedReturnTile: View {
+    let result: InvestmentAnnualizedReturn
+    let currencyCode: String
+    let hideBalances: Bool
+
+    var body: some View {
+        let tint: Color = result.percent.isNegative ? .red : .green
+        InvestmentMetricTile(
+            title: "Rentabilidad anualizada",
+            value: hideBalances ? "••••" : result.percent.asPercentString(),
+            systemImage: "calendar",
+            tint: tint,
+            valueColor: tint,
+            secondarySubtitle: result.profitText(currencyCode: currencyCode, hidden: hideBalances),
+            subtitle: result.noteText,
+            emphasized: true
+        )
     }
 }
 

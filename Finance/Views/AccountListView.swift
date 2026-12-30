@@ -67,11 +67,14 @@ struct AccountListView: View {
         investmentAccounts.reduce(Decimal(0)) { $0 + $1.effectiveMarketValue }
     }
 
-    private var maximumInvestmentReturn: InvestmentPeakMetric? {
-        let snapshots = investmentSnapshots.filter {
+    private var activeInvestmentSnapshots: [InvestmentSnapshot] {
+        investmentSnapshots.filter {
             $0.account?.accountType == .investment && $0.account?.isActive == true
         }
-        let dailyTotals = InvestmentSnapshot.aggregatedDailyTotals(from: snapshots)
+    }
+
+    private var maximumInvestmentReturn: InvestmentPeakMetric? {
+        let dailyTotals = InvestmentSnapshot.aggregatedDailyTotals(from: activeInvestmentSnapshots)
         return InvestmentDailyTotal.maximumReturnPercent(in: dailyTotals)
     }
 
@@ -94,6 +97,7 @@ struct AccountListView: View {
                             InvestmentPerformanceCard(
                                 totalInvested: totalInvestedInInvestments,
                                 totalMarketValue: totalMarketValueInInvestments,
+                                annualizedReturn: InvestmentReturnService.annualizedReturn(from: activeInvestmentSnapshots),
                                 maximumReturnPercent: maximumInvestmentReturn,
                                 currencyCode: appCurrencyCode
                             )
