@@ -37,15 +37,20 @@ enum BalanceShortfallReminderService {
                   let day = calendar.date(byAdding: .day, value: -leadDays, to: shortfall.date),
                   let fireDate = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day),
                   fireDate > now else { return nil }
-            let missing = showsAmounts
-                ? "Faltan \(shortfall.amount.asCurrency(code: currencyCode)) para sus próximos pagos."
-                : "No tiene saldo suficiente para sus próximos pagos."
+            let dayText = shortfall.date.formatted(
+                Date.FormatStyle(locale: Locale(identifier: "es_ES"), calendar: calendar, timeZone: calendar.timeZone)
+                    .day().month(.wide)
+            )
+            var body = "El \(dayText) no tendrá saldo para sus pagos."
+            if showsAmounts {
+                body += " Faltan \(shortfall.amount.asCurrency(code: currencyCode)) para los próximos \(BalanceForecastService.horizonDays) días."
+            }
             return Reminder(
                 identifier: identifierPrefix + forecast.accountID.uuidString,
                 dayKey: RecurringPaymentReminderService.dayKey(for: shortfall.date, calendar: calendar),
                 fireDate: fireDate,
-                title: "\(forecast.accountName) se queda corta en \(leadDays) días",
-                body: missing
+                title: "\(forecast.accountName) se queda corta",
+                body: body
             )
         }
     }

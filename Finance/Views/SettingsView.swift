@@ -444,16 +444,7 @@ struct SettingsView: View {
             }
 
             if recurringReminderEnabled && notificationsDenied {
-                SettingsFootnote("Las notificaciones de Finance están desactivadas en iOS, así que no recibirás estos avisos.")
-
-                Button {
-                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                        openURL(url)
-                    }
-                } label: {
-                    SettingsActionLabel(title: "Abrir ajustes de iOS", systemImage: "gear")
-                }
-                .buttonStyle(.plain)
+                notificationsDeniedNotice
             }
 
             SettingsDivider()
@@ -519,6 +510,20 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private var notificationsDeniedNotice: some View {
+        SettingsFootnote("Las notificaciones de Finance están desactivadas en iOS, así que no recibirás estos avisos.")
+
+        Button {
+            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                openURL(url)
+            }
+        } label: {
+            SettingsActionLabel(title: "Abrir ajustes de iOS", systemImage: "gear")
+        }
+        .buttonStyle(.plain)
+    }
+
     /// La hora y los importes valen para los avisos de pagos y para el de saldo.
     private var usesSharedReminderSettings: Bool {
         recurringReminderEnabled || shortfallReminderEnabled
@@ -531,7 +536,7 @@ struct SettingsView: View {
             }
 
             if shortfallReminderEnabled && notificationsDenied {
-                SettingsFootnote("Las notificaciones de Finance están desactivadas en iOS, así que no recibirás estos avisos.")
+                notificationsDeniedNotice
             }
 
             SettingsFootnote("Solo cuenta los movimientos recurrentes. Usa la hora y la opción de mostrar importes de los avisos de pagos recurrentes.")

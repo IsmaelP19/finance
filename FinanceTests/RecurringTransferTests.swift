@@ -246,7 +246,8 @@ struct RecurringTransferTests {
         let reminder = try #require(reminders(at: day(2027, 1, 1)).first)
         #expect(reminder.fireDate == calendar.date(byAdding: .hour, value: 9, to: day(2027, 1, 5)))
         #expect(reminder.dayKey == "2027-01-08")
-        #expect(!reminder.body.contains("150"))
+        #expect(reminder.title == "Recibos se queda corta")
+        #expect(reminder.body == "El 8 de enero no tendrá saldo para sus pagos.")
         #expect(reminders(at: day(2027, 1, 6)).isEmpty)
     }
 
