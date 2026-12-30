@@ -151,6 +151,7 @@ struct ContentView: View {
         }
         .background(RecurringPaymentReminderSync())
         .background(BalanceShortfallReminderSync())
+        .background(SubscriptionRenewalReminderSync())
         .background(AutomaticMovementSync(isBlocked: isPresentingBlockingContent))
     }
 

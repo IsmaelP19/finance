@@ -6,21 +6,12 @@
 import Foundation
 import SwiftData
 import SwiftUI
-import UserNotifications
 
 /// Aviso local opcional antes de que una cuenta se quede sin saldo para sus pagos.
 enum BalanceShortfallReminderService {
     static let enabledStorageKey = "balanceShortfallReminderEnabled"
     static let identifierPrefix = "balance-shortfall-"
     static let leadDays = 3
-
-    struct Reminder: Equatable {
-        let identifier: String
-        let dayKey: String
-        let fireDate: Date
-        let title: String
-        let body: String
-    }
 
     /// Si ya ha pasado el momento del aviso no se programa: Inicio ya lo muestra.
     static func reminders(
@@ -31,7 +22,7 @@ enum BalanceShortfallReminderService {
         currencyCode: String,
         now: Date = Date(),
         calendar: Calendar = RecurringMovementService.recurrenceCalendar
-    ) -> [Reminder] {
+    ) -> [CalendarReminder] {
         forecasts.compactMap { forecast in
             guard let shortfall = forecast.shortfall,
                   let day = calendar.date(byAdding: .day, value: -leadDays, to: shortfall.date),
@@ -45,7 +36,7 @@ enum BalanceShortfallReminderService {
             if showsAmounts {
                 body += " Faltan \(shortfall.amount.asCurrency(code: currencyCode)) para los próximos \(BalanceForecastService.horizonDays) días."
             }
-            return Reminder(
+            return CalendarReminder(
                 identifier: identifierPrefix + forecast.accountID.uuidString,
                 dayKey: RecurringPaymentReminderService.dayKey(for: shortfall.date, calendar: calendar),
                 fireDate: fireDate,
@@ -63,50 +54,12 @@ enum BalanceShortfallReminderService {
         showsAmounts: Bool,
         currencyCode: String
     ) async {
-        let center = UNUserNotificationCenter.current()
-        var canNotify = false
-        if isEnabled {
-            switch await RecurringPaymentReminderService.requestAuthorizationIfNeeded() {
-            case .authorized, .provisional, .ephemeral: canNotify = true
-            default: break
-            }
-        }
-        let pending = await center.pendingNotificationRequests().map(\.identifier)
-        let delivered = await center.deliveredNotifications().map(\.request.identifier)
-        guard !Task.isCancelled else { return }
-
-        let planned = canNotify
-            ? reminders(for: forecasts, hour: hour, minute: minute, showsAmounts: showsAmounts, currencyCode: currencyCode)
-            : []
-        let plannedIDs = Set(planned.map(\.identifier))
-        center.removePendingNotificationRequests(withIdentifiers: pending.filter {
-            $0.hasPrefix(identifierPrefix) && !plannedIDs.contains($0)
-        })
-        let shortIDs = Set(forecasts.filter { $0.shortfall != nil }.map { identifierPrefix + $0.accountID.uuidString })
-        center.removeDeliveredNotifications(withIdentifiers: delivered.filter {
-            $0.hasPrefix(identifierPrefix) && !shortIDs.contains($0)
-        })
-
-        for reminder in planned {
-            schedule(reminder, center: center)
-        }
-    }
-
-    private static func schedule(_ reminder: Reminder, center: UNUserNotificationCenter) {
-        let content = UNMutableNotificationContent()
-        content.title = reminder.title
-        content.body = reminder.body
-        content.sound = .default
-        // Al tocarlo se abre el Calendario en el día del cargo.
-        content.userInfo = [RecurringPaymentReminderService.dayUserInfoKey: reminder.dayKey]
-        let components = RecurringMovementService.recurrenceCalendar.dateComponents(
-            [.year, .month, .day, .hour, .minute], from: reminder.fireDate
+        await CalendarReminderScheduler.synchronize(
+            reminders(for: forecasts, hour: hour, minute: minute, showsAmounts: showsAmounts, currencyCode: currencyCode),
+            identifierPrefix: identifierPrefix,
+            isEnabled: isEnabled,
+            validIdentifiers: Set(forecasts.filter { $0.shortfall != nil }.map { identifierPrefix + $0.accountID.uuidString })
         )
-        center.add(UNNotificationRequest(
-            identifier: reminder.identifier,
-            content: content,
-            trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-        ))
     }
 }
 

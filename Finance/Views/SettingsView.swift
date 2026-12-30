@@ -27,6 +27,7 @@ struct SettingsView: View {
     @AppStorage("investmentReminderMinute") private var investmentReminderMinute = 0
     @AppStorage(RecurringPaymentReminderSettings.enabledStorageKey) private var recurringReminderEnabled = false
     @AppStorage(BalanceShortfallReminderService.enabledStorageKey) private var shortfallReminderEnabled = false
+    @AppStorage(SubscriptionRenewalReminderService.enabledStorageKey) private var renewalReminderEnabled = false
     @AppStorage(RecurringPaymentReminderSettings.leadDaysStorageKey) private var recurringReminderLeadDays = RecurringPaymentReminderSettings.defaultLeadDays
     @AppStorage(RecurringPaymentReminderSettings.hourStorageKey) private var recurringReminderHour = RecurringPaymentReminderSettings.defaultHour
     @AppStorage(RecurringPaymentReminderSettings.minuteStorageKey) private var recurringReminderMinute = RecurringPaymentReminderSettings.defaultMinute
@@ -227,6 +228,8 @@ struct SettingsView: View {
 
                     shortfallReminderPanel
 
+                    renewalReminderPanel
+
                     SettingsPanel(title: "Recordatorio inversión", subtitle: "Aviso de mercado", systemImage: "chart.line.uptrend.xyaxis") {
                         Toggle(isOn: $investmentReminderEnabled) {
                             SettingsControlLabel(title: "Recordatorio diario", subtitle: "De lunes a viernes", systemImage: "bell")
@@ -365,7 +368,7 @@ struct SettingsView: View {
             updateInvestmentReminderSchedule()
             updateAutoBackupSchedule()
         }
-        .task(id: [recurringReminderEnabled, shortfallReminderEnabled]) {
+        .task(id: [recurringReminderEnabled, shortfallReminderEnabled, renewalReminderEnabled]) {
             await refreshNotificationPermission()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -524,9 +527,9 @@ struct SettingsView: View {
         .buttonStyle(.plain)
     }
 
-    /// La hora y los importes valen para los avisos de pagos y para el de saldo.
+    /// La hora y los importes valen para los avisos de pagos, saldo y suscripciones.
     private var usesSharedReminderSettings: Bool {
-        recurringReminderEnabled || shortfallReminderEnabled
+        recurringReminderEnabled || shortfallReminderEnabled || renewalReminderEnabled
     }
 
     private var shortfallReminderPanel: some View {
@@ -543,8 +546,22 @@ struct SettingsView: View {
         }
     }
 
+    private var renewalReminderPanel: some View {
+        SettingsPanel(title: "Suscripciones", subtitle: "Renovaciones anuales", systemImage: "arrow.triangle.2.circlepath") {
+            Toggle(isOn: $renewalReminderEnabled) {
+                SettingsControlLabel(title: "Avisar antes de renovar", subtitle: "\(SubscriptionRenewalReminderService.leadDays) días antes, solo las anuales", systemImage: "bell")
+            }
+
+            if renewalReminderEnabled && notificationsDenied {
+                notificationsDeniedNotice
+            }
+
+            SettingsFootnote("Usa la hora y la opción de mostrar importes de los avisos de pagos recurrentes.")
+        }
+    }
+
     private func refreshNotificationPermission() async {
-        guard recurringReminderEnabled || shortfallReminderEnabled else { return }
+        guard usesSharedReminderSettings else { return }
         notificationsDenied = await RecurringPaymentReminderService.requestAuthorizationIfNeeded() == .denied
     }
 

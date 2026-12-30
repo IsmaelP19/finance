@@ -56,6 +56,11 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Tarjeta en Inicio con lo que falta y antes de que dia, solo si alguna cuenta no llega
   - Aviso local opcional 3 dias antes
 
+- Suscripciones
+  - Marcar gastos recurrentes como suscripcion y ver su coste comparable al mes y al ano (en las compartidas, solo tu parte)
+  - Historial de pagos con las subidas de precio, y aviso si una parece duplicada
+  - Aviso local opcional 7 dias antes de renovar las anuales
+
 - Presupuesto mensual
   - Presupuesto unico con distribucion por categorias
   - Progreso global y por categoria
@@ -141,6 +146,7 @@ Finance/
       DebtService.swift
       AutomaticMovementService.swift
       BalanceForecastService.swift
+      SubscriptionService.swift
       MonthlyWrappedService.swift
       ...
     Intents/

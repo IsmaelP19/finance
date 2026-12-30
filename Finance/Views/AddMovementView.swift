@@ -54,6 +54,7 @@ struct AddMovementView: View {
     @State private var recurringHasEndDate = false
     @State private var recurringEndDate: Date = Date()
     @State private var registersAutomatically = false
+    @State private var isSubscription = false
     @State private var recurringEditScope: RecurringMovementEditScope = .occurrenceOnly
     @State private var isSharedExpense = false
     @State private var personalAmountText: String = ""
@@ -662,6 +663,7 @@ struct AddMovementView: View {
                                         }
 
                                         automaticRegistrationToggle
+                                        subscriptionToggle
 
                                         Text("La plantilla se actualizará desde la ocurrencia programada del \(recurringStartDate.asSpanishShortDate()). Los movimientos anteriores conservarán sus importes reales.")
                                             .font(.caption)
@@ -706,6 +708,7 @@ struct AddMovementView: View {
                                     }
 
                                     automaticRegistrationToggle
+                                    subscriptionToggle
 
                                     Text(recurringExplanation)
                                         .font(.caption)
@@ -916,6 +919,7 @@ struct AddMovementView: View {
             if let recurring = linkedRecurringRule(for: movementToEdit) {
                 isRecurring = recurring.isActive
                 registersAutomatically = recurring.registersAutomatically
+                isSubscription = recurring.isSubscription
                 recurringEditScope = .occurrenceOnly
                 recurringFrequency = recurring.frequency
                 recurringStartDate = recurringCalendar.startOfDay(
@@ -1335,7 +1339,8 @@ struct AddMovementView: View {
                 category: movementType == .transfer ? nil : selectedCategory,
                 notes: notes,
                 isActive: true,
-                autoRegisterFrom: automaticRegistrationStart(recurringConfiguration.startDate)
+                autoRegisterFrom: automaticRegistrationStart(recurringConfiguration.startDate),
+                isSubscription: movementType == .expense && isSubscription
             )
 
             recordSaveDiagnostic("insert_recurring_before", accountID: selectedAccount.id, categoryID: selectedCategory?.id, reimbursementForID: reimbursementForID)
@@ -1411,6 +1416,7 @@ struct AddMovementView: View {
                     targetRule.autoRegisterFrom = automaticRegistrationStart(
                         recurring.autoRegisterFrom ?? recurringCalendar.startOfDay(for: Date())
                     )
+                    targetRule.isSubscription = movementType == .expense && isSubscription
                     targetRule.notes = notes
                     targetRule.isActive = true
                     targetRule.updatedAt = Date()
@@ -1436,7 +1442,8 @@ struct AddMovementView: View {
                         category: movementType == .transfer ? nil : selectedCategory,
                         notes: notes,
                         isActive: true,
-                        autoRegisterFrom: automaticRegistrationStart(recurringConfiguration.startDate)
+                        autoRegisterFrom: automaticRegistrationStart(recurringConfiguration.startDate),
+                        isSubscription: movementType == .expense && isSubscription
                     )
                     modelContext.insert(recurring)
                     movementToEdit.recurringRuleId = recurring.id
@@ -1497,6 +1504,14 @@ struct AddMovementView: View {
             isOn: $registersAutomatically
         )
         .tint(movementTint)
+    }
+
+    @ViewBuilder
+    private var subscriptionToggle: some View {
+        if movementType == .expense, linkedRecurringRuleForEditing?.debtId == nil {
+            Toggle("Es una suscripción", isOn: $isSubscription)
+                .tint(movementTint)
+        }
     }
 
     private var recurringExplanation: String {
@@ -1924,12 +1939,12 @@ private struct MovementDraftHero: View {
     private var typeSelector: some View {
         if isMovementTypeLocked {
             movementTypeChip(
-                type: .income,
+                type: type,
                 showsChevron: false
             )
                 .accessibilityLabel("Tipo de movimiento")
-                .accessibilityValue(MovementType.income.displayName)
-                .accessibilityHint("No editable en un reembolso vinculado")
+                .accessibilityValue(type.displayName)
+                .accessibilityHint("No se puede cambiar en este movimiento")
         } else {
             Button {
                 onDismissAmountKeyboard()

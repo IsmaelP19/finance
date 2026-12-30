@@ -237,7 +237,7 @@ struct RecurringTransferTests {
     @Test func shortfallReminderFiresThreeDaysBeforeAndHidesAmounts() throws {
         let store = try makeStore()
         let forecasts = forecast(store, [expense("Seguro", 200, on: day(2027, 1, 8), store)])
-        func reminders(at now: Date) -> [BalanceShortfallReminderService.Reminder] {
+        func reminders(at now: Date) -> [CalendarReminder] {
             BalanceShortfallReminderService.reminders(
                 for: forecasts, hour: 9, minute: 0, showsAmounts: false, currencyCode: "EUR",
                 now: now, calendar: calendar

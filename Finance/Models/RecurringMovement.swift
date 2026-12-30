@@ -68,6 +68,8 @@ final class RecurringMovement {
     /// Si tiene valor, las ocurrencias desde ese día se anotan solas al abrir la
     /// app. Sin valor, hay que confirmarlas.
     var autoRegisterFrom: Date?
+    /// El usuario lo cuenta como suscripción. Solo tiene sentido en gastos.
+    var isSubscription: Bool = false
     var createdAt: Date
     var updatedAt: Date
 
@@ -144,7 +146,8 @@ final class RecurringMovement {
         notes: String = "",
         isActive: Bool = true,
         skippedOccurrenceDates: [Date] = [],
-        autoRegisterFrom: Date? = nil
+        autoRegisterFrom: Date? = nil,
+        isSubscription: Bool = false
     ) {
         self.id = UUID()
         self.concept = concept
@@ -157,6 +160,7 @@ final class RecurringMovement {
         self.account = account
         self.destinationAccount = destinationAccount
         self.autoRegisterFrom = autoRegisterFrom
+        self.isSubscription = isSubscription
         self.category = category
         self.notes = notes
         self.isActive = isActive
@@ -187,6 +191,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
     let debtId: UUID?
     let destinationAccountId: UUID?
     let autoRegisterFrom: Date?
+    let isSubscription: Bool
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -207,6 +212,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         case debtId
         case destinationAccountId
         case autoRegisterFrom
+        case isSubscription
     }
 
     init(from recurring: RecurringMovement) {
@@ -228,6 +234,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         debtId = recurring.debtId
         destinationAccountId = recurring.destinationAccount?.id
         autoRegisterFrom = recurring.autoRegisterFrom
+        isSubscription = recurring.isSubscription
     }
 
     init(from decoder: Decoder) throws {
@@ -250,6 +257,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         debtId = try container.decodeIfPresent(UUID.self, forKey: .debtId)
         destinationAccountId = try container.decodeIfPresent(UUID.self, forKey: .destinationAccountId)
         autoRegisterFrom = try container.decodeIfPresent(Date.self, forKey: .autoRegisterFrom)
+        isSubscription = try container.decodeIfPresent(Bool.self, forKey: .isSubscription) ?? false
     }
 
     func toModel() -> RecurringMovement {
@@ -268,7 +276,8 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
             notes: notes,
             isActive: isActive,
             skippedOccurrenceDates: skippedOccurrenceDates,
-            autoRegisterFrom: autoRegisterFrom
+            autoRegisterFrom: autoRegisterFrom,
+            isSubscription: isSubscription
         )
 
         recurring.id = id

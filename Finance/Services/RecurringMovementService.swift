@@ -680,7 +680,8 @@ enum RecurringMovementService {
             skippedOccurrenceDates: previousSkippedDates.filter {
                 calendar.startOfDay(for: $0) >= boundary
             },
-            autoRegisterFrom: rule.autoRegisterFrom
+            autoRegisterFrom: rule.autoRegisterFrom,
+            isSubscription: rule.isSubscription
         )
 
         futureRule.debtId = rule.debtId

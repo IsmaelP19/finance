@@ -207,6 +207,12 @@ struct ChartsView: View {
                             currencyCode: appCurrencyCode
                         )
 
+                        SubscriptionsSection(
+                            rules: recurringMovements,
+                            movements: movements,
+                            currencyCode: appCurrencyCode
+                        )
+
                         PatrimonyPieChart(data: data.pieTypeBalances, currencyCode: appCurrencyCode)
 
                         BalanceByBankBarChart(data: data.bankBalances, currencyCode: appCurrencyCode)
