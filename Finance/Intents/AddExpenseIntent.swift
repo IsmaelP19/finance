@@ -119,7 +119,7 @@ struct AddExpenseIntent: AppIntent {
 struct RegisterWalletExpenseIntent: AppIntent {
     static let title: LocalizedStringResource = "Registrar gasto desde Wallet"
     static let description = IntentDescription(
-        "Guarda el pago automáticamente en la cuenta seleccionada, sin abrir Finance. La categoría es opcional."
+        "Guarda el pago automáticamente en la cuenta seleccionada, sin abrir Finance. La categoría se asigna con los pagos anteriores de ese comercio."
     )
     static let openAppWhenRun = false
 
@@ -141,23 +141,19 @@ struct RegisterWalletExpenseIntent: AppIntent {
     @Parameter(title: "Fecha")
     var transactionDate: Date?
 
-    @Parameter(title: "Categoría")
-    var category: MovementCategoryEntity?
-
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let decimalAmount = try Self.decimalAmount(from: amount, currencyCode: currencyCode)
         let context = ModelContext(FinanceModelContainerProvider.shared)
         // Only the explicit save below may persist the payment.
         context.autosaveEnabled = false
-        let movement = try Self.register(
+        let (movement, category) = try await Self.registerThenCategorize(
             amount: decimalAmount,
             currencyCode: currencyCode,
             accountID: account.id,
             merchant: merchant,
             cardName: cardName,
             transactionDate: transactionDate,
-            categoryID: category?.id,
             in: context,
             appCurrencyCode: AppCurrency.currentCode()
         )
@@ -166,7 +162,8 @@ struct RegisterWalletExpenseIntent: AppIntent {
         formatter.currencyCode = AppCurrency.currentCode()
         formatter.locale = Locale.current
         let formatted = formatter.string(from: movement.amount as NSDecimalNumber) ?? "\(movement.amount)"
-        return .result(dialog: "Gasto registrado: \(movement.concept) — \(formatted) en \(account.name).")
+        let categorySuffix = category.map { " (\($0.name))" } ?? ""
+        return .result(dialog: "Gasto registrado: \(movement.concept) — \(formatted) en \(account.name)\(categorySuffix).")
     }
 
     /// Parses the original text, avoiding Shortcuts' numeric/currency conversions.
@@ -203,6 +200,69 @@ struct RegisterWalletExpenseIntent: AppIntent {
             throw AddExpenseIntent.IntentError.invalidAmount
         }
         return amount
+    }
+
+    /// Saves the payment before looking for a category, so a slow or interrupted
+    /// suggestion can only leave the expense uncategorized, never lose it.
+    @MainActor
+    static func registerThenCategorize(
+        amount: Decimal,
+        currencyCode: String,
+        accountID: UUID,
+        merchant: String? = nil,
+        cardName: String? = nil,
+        transactionDate: Date? = nil,
+        in context: ModelContext,
+        appCurrencyCode: String,
+        model: (any WalletMerchantCategoryModeling)? = nil,
+        modelTimeout: Duration = .seconds(8)
+    ) async throws -> (movement: Movement, category: MovementCategory?) {
+        let movement = try register(
+            amount: amount,
+            currencyCode: currencyCode,
+            accountID: accountID,
+            merchant: merchant,
+            cardName: cardName,
+            transactionDate: transactionDate,
+            in: context,
+            appCurrencyCode: appCurrencyCode
+        )
+        guard let suggestion = await WalletCategorySuggester.suggest(
+            merchant: merchant, in: context, model: model, modelTimeout: modelTimeout
+        ) else {
+            return (movement, nil)
+        }
+        let category = assignCategory(
+            id: suggestion.id, toMovement: movement.id, using: context.container
+        )
+        return (movement, category)
+    }
+
+    /// Uses a fresh context because the app may have edited or deleted the expense
+    /// while the suggestion was running. Any failure keeps the saved expense as is.
+    @MainActor
+    private static func assignCategory(
+        id categoryID: UUID,
+        toMovement movementID: UUID,
+        using container: ModelContainer
+    ) -> MovementCategory? {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let movements = FetchDescriptor<Movement>(predicate: #Predicate { $0.id == movementID })
+        let categories = FetchDescriptor<MovementCategory>(predicate: #Predicate { $0.id == categoryID })
+        guard let movement = try? context.fetch(movements).first else { return nil }
+        // Never replace a category chosen by the user in the meantime.
+        if let current = movement.category { return current }
+        guard let category = try? context.fetch(categories).first else { return nil }
+        movement.category = category
+        movement.updatedAt = Date()
+        do {
+            try context.save()
+            return category
+        } catch {
+            context.rollback()
+            return nil
+        }
     }
 
     @MainActor

@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UserNotifications
 import SwiftData
 import BackgroundTasks
 import Foundation
@@ -69,6 +70,7 @@ private actor ModelContainerProvider {
             RecurringMovement.self,
             Budget.self,
             BudgetItem.self,
+            Debt.self,
         ])
         let modelConfiguration = ModelConfiguration(
             schema: schema,
@@ -144,6 +146,7 @@ struct FinanceApp: App {
 
     init() {
         CrashReportService.shared.install()
+        UNUserNotificationCenter.current().delegate = RecurringPaymentNotificationDelegate.shared
         AutoBackupService.refreshBackgroundScheduleFromSettings()
         configureNavigationBarTypography()
     }

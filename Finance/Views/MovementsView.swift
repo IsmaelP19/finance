@@ -85,6 +85,13 @@ private enum MovementListDateFilter: String, CaseIterable, Identifiable {
     }
 }
 
+private struct MovementFilterSelection: Equatable {
+    let accountID: UUID?
+    let type: MovementListTypeFilter
+    let categories: Set<MovementCategoryFilter>
+    let date: MovementListDateFilter
+}
+
 private struct MovementListSummary {
     var totalIncome: Decimal = 0
     var totalExpense: Decimal = 0
@@ -103,6 +110,11 @@ private struct MovementRowData: Identifiable {
     let isLocked: Bool
 
     var id: UUID { movement.id }
+}
+
+private struct MovementDayGroup: Identifiable {
+    let id: Date
+    var rows: [MovementRowData]
 }
 
 private struct MovementEditingSelection: Identifiable {
@@ -198,6 +210,15 @@ struct MovementsView: View {
     private static let movementPageSize = 20
     private static let movementFetchBatchSize = 120
     private static let movementSummaryBatchSize = 60
+    private static let movementDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "es_ES")
+        formatter.dateFormat = "EEEE, d MMM"
+        return formatter
+    }()
+
+    @Binding var categoryNavigationRequest: CategoryMovementNavigationRequest?
+    let isActiveTab: Bool
 
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
@@ -207,6 +228,8 @@ struct MovementsView: View {
     @Query(sort: \RecurringMovement.updatedAt, order: .reverse) private var recurringMovements: [RecurringMovement]
     @Query(filter: #Predicate<Movement> { $0.typeRaw == "income" && $0.reimbursementForId != nil })
     private var reimbursementIncomes: [Movement]
+    @Query(filter: UncategorizedExpenseAttention.predicate, sort: \Movement.occurredAt, order: .reverse)
+    private var uncategorizedExpenses: [Movement]
 
     @State private var showingAddMovement = false
     @State private var showingReceiptScanner = false
@@ -250,8 +273,22 @@ struct MovementsView: View {
     @State private var editMovementDismissContext: MovementDetailDismissContext?
     @State private var scrollTracker = MovementScrollTracker()
     @State private var isFloatingFiltersVisible = false
+    @State private var ignoredNavigationFilterSelection: MovementFilterSelection?
+    @State private var ignoreNextSearchChange = false
+    @State private var hasAppeared = false
+    @State private var skipNextAppearReload = false
+    @State private var lastAppliedCategoryNavigationRequestID: UUID?
 
     private var calendar: Calendar { .current }
+
+    private var filterSelection: MovementFilterSelection {
+        MovementFilterSelection(
+            accountID: selectedAccountFilterID,
+            type: selectedTypeFilter,
+            categories: selectedCategoryFilters,
+            date: selectedDateFilter
+        )
+    }
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,9 +350,9 @@ struct MovementsView: View {
         }
     }
 
-    private var categoryFilterOptions: [(id: MovementCategoryFilter, title: String, iconName: String, color: Color)] {
+    private var categoryFilterOptions: [(id: MovementCategoryFilter, title: String, iconName: String, iconRaw: String?, color: Color)] {
         categories.map { category in
-            (MovementCategoryFilter.category(category.id), category.name, category.iconName, category.color)
+            (MovementCategoryFilter.category(category.id), category.name, category.iconName, category.iconRaw, category.color)
         }
     }
 
@@ -420,6 +457,17 @@ struct MovementsView: View {
         }
     }
 
+    private var visibleMovementDayGroups: [MovementDayGroup] {
+        visibleMovementRows.reduce(into: []) { groups, row in
+            let day = calendar.startOfDay(for: row.movement.occurredAt)
+            if groups.last?.id == day {
+                groups[groups.count - 1].rows.append(row)
+            } else {
+                groups.append(MovementDayGroup(id: day, rows: [row]))
+            }
+        }
+    }
+
     private var archivedAccountIDs: Set<UUID> {
         Set(accounts.filter(\.isArchived).map(\.id))
     }
@@ -449,18 +497,20 @@ struct MovementsView: View {
                         )
                 }
 
-                if !activeAccounts.isEmpty {
-                    accountFilterControl
-                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-
-                if shouldShowFiltersHeader {
-                    summaryHeaderContent
+                if !uncategorizedExpenses.isEmpty {
+                    UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count) {
+                        reloadMovements()
+                    }
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+                }
+
+                if !activeAccounts.isEmpty {
+                    accountFilterControl
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
 
                 if shouldShowExpandedPendingRecurringSection && !pendingRecurringMovements.isEmpty {
@@ -490,12 +540,7 @@ struct MovementsView: View {
                     )
                     .financeGlassCenteredEmptyListRow(minHeight: 460)
                 } else if hasAnyMovements && movementCount == 0 {
-                    FinanceEmptyStateContent(
-                        "Sin movimientos con estos filtros",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: Text("Ajusta cuenta, tipo o búsqueda para ver más resultados")
-                    )
-                    .financeGlassCenteredEmptyListRow(minHeight: 460)
+                    filteredEmptyState
                 } else {
                     if shouldShowExpandedPendingRecurringSection && !pendingRecurringMovements.isEmpty {
                         MovementInlineSectionHeader(
@@ -566,42 +611,70 @@ struct MovementsView: View {
             .navigationTitle("Movimientos")
             .searchable(text: $searchText, prompt: "Buscar movimientos")
             .onAppear {
+                hasAppeared = true
+                pruneCategorySelections()
                 clearArchivedAccountFilterIfNeeded()
                 refreshArchivedAccountMovementSnapshots()
-                reloadMovements(refreshAvailableYears: true)
+                if skipNextAppearReload {
+                    skipNextAppearReload = false
+                } else if let request = categoryNavigationRequest, isActiveTab {
+                    applyCategoryNavigationRequest(request)
+                } else {
+                    reloadMovements(refreshAvailableYears: true)
+                }
             }
             .onDisappear {
+                hasAppeared = false
+                skipNextAppearReload = false
                 searchReloadTask?.cancel()
                 searchReloadTask = nil
                 summaryReloadTask?.cancel()
                 summaryReloadTask = nil
             }
-            .onChange(of: selectedDateFilter) { _, _ in
-                reloadMovements()
-            }
-            .onChange(of: selectedTypeFilter) { _, newValue in
-                if newValue == .transfer {
+            .onChange(of: filterSelection) { oldValue, newValue in
+                if let ignoredNavigationFilterSelection {
+                    self.ignoredNavigationFilterSelection = nil
+                    guard ignoredNavigationFilterSelection != newValue else { return }
+                }
+
+                if oldValue.type != newValue.type, newValue.type == .transfer {
                     selectedCategoryFilters.removeAll()
-                } else {
+                } else if oldValue.type != newValue.type {
                     pruneCategorySelections()
                 }
 
-                reloadMovements()
-            }
-            .onChange(of: selectedAccountFilterID) { _, _ in
-                clearArchivedAccountFilterIfNeeded()
-                reloadMovements()
+                if oldValue.accountID != newValue.accountID {
+                    clearArchivedAccountFilterIfNeeded()
+                }
+
+                if filterSelection == newValue {
+                    reloadMovements()
+                }
             }
             .onChange(of: accounts.map(\.isArchived)) { _, _ in
                 clearArchivedAccountFilterIfNeeded()
                 refreshArchivedAccountMovementSnapshots()
                 reloadMovements()
             }
-            .onChange(of: selectedCategoryFilters) { _, _ in
-                reloadMovements()
+            .onChange(of: categories.map(\.id)) { _, _ in
+                pruneCategorySelections()
             }
             .onChange(of: searchText) { _, _ in
-                scheduleSearchReload()
+                if ignoreNextSearchChange {
+                    ignoreNextSearchChange = false
+                } else {
+                    scheduleSearchReload()
+                }
+            }
+            .onChange(of: categoryNavigationRequest) { _, request in
+                guard isActiveTab, hasAppeared, let request else { return }
+                applyCategoryNavigationRequest(request)
+                skipNextAppearReload = true
+            }
+            .onChange(of: isActiveTab) { _, isActive in
+                guard isActive, hasAppeared, let request = categoryNavigationRequest else { return }
+                applyCategoryNavigationRequest(request)
+                skipNextAppearReload = true
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -767,6 +840,25 @@ struct MovementsView: View {
     }
 
     @ViewBuilder
+    private var filteredEmptyState: some View {
+        let content = FinanceEmptyStateContent(
+            "Sin movimientos con estos filtros",
+            systemImage: "line.3.horizontal.decrease.circle",
+            description: Text("Ajusta cuenta, tipo o búsqueda para ver más resultados")
+        )
+
+        if pendingRecurringMovements.isEmpty {
+            content.financeGlassCenteredEmptyListRow(minHeight: 460)
+        } else {
+            content
+                .padding(.vertical, 16)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder
     private func pendingRecurringRow(_ pending: PendingRecurringMovement) -> some View {
         PendingRecurringMovementRowView(
             pending: pending,
@@ -803,11 +895,21 @@ struct MovementsView: View {
     }
 
     private var movementRowsSection: some View {
-        Section {
-            ForEach(visibleMovementRows) { row in
-                movementRow(for: row)
+        Group {
+            ForEach(visibleMovementDayGroups) { group in
+                Section {
+                    ForEach(group.rows) { row in
+                        movementRow(for: row)
+                    }
+                } header: {
+                    Text(movementDayTitle(for: group.id))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .padding(.top, 8)
+                    .accessibilityAddTraits(.isHeader)
+                }
             }
-            .onDelete(perform: deleteMovements)
 
             if visibleFilteredMovements.count < movementCount {
                 movementPaginationRow
@@ -832,6 +934,10 @@ struct MovementsView: View {
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(row.movement.occurredAt.asSpanishShortDate())
+        .accessibilityHint("Abre el detalle del movimiento")
         .onTapGesture {
             presentMovementDetail(for: row.movement)
         }
@@ -845,6 +951,22 @@ struct MovementsView: View {
                 .tint(.financeAccent)
             }
         }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                if let index = visibleFilteredMovements.firstIndex(where: { $0.id == row.movement.id }) {
+                    deleteMovements(at: IndexSet(integer: index))
+                }
+            } label: {
+                Label("Eliminar", systemImage: "trash")
+            }
+            .tint(.red)
+        }
+    }
+
+    private func movementDayTitle(for date: Date) -> String {
+        let title = Self.movementDayFormatter.string(from: date)
+        return title.prefix(1).uppercased(with: Self.movementDayFormatter.locale)
+            + title.dropFirst()
     }
 
     private var movementPaginationRow: some View {
@@ -945,6 +1067,43 @@ struct MovementsView: View {
         resetMovementPagination()
         loadNextMovementPage()
         startSummaryReload(token: token, refreshAvailableYears: refreshAvailableYears)
+    }
+
+    private func applyCategoryNavigationRequest(_ request: CategoryMovementNavigationRequest) {
+        guard lastAppliedCategoryNavigationRequestID != request.id else { return }
+        lastAppliedCategoryNavigationRequestID = request.id
+
+        let targetType: MovementListTypeFilter
+        let targetDate: MovementListDateFilter
+        switch request.scope {
+        case .all:
+            targetType = .all
+            targetDate = .all
+        case .currentMonthExpenses:
+            targetType = .expense
+            targetDate = .currentMonth
+        }
+
+        let targetSelection = MovementFilterSelection(
+            accountID: nil,
+            type: targetType,
+            categories: [.category(request.categoryID)],
+            date: targetDate
+        )
+        if filterSelection != targetSelection {
+            ignoredNavigationFilterSelection = targetSelection
+        }
+        if !searchText.isEmpty {
+            ignoreNextSearchChange = true
+        }
+
+        selectedAccountFilterID = nil
+        selectedTypeFilter = targetType
+        selectedCategoryFilters = targetSelection.categories
+        selectedDateFilter = targetDate
+        searchText = ""
+        categoryNavigationRequest = nil
+        reloadMovements(refreshAvailableYears: true)
     }
 
     private func refreshSummaryAndRecurringStateSilently(refreshAvailableYears: Bool = false) {
@@ -1759,8 +1918,8 @@ struct MovementsView: View {
     }
 
     private var filtersHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(activePeriodLabel)
                         .font(.title3)
@@ -1794,7 +1953,7 @@ struct MovementsView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 8)
                     .background(Color.financeAccent.opacity(0.13), in: Capsule())
                     .contentShape(Capsule())
                 }
@@ -1826,10 +1985,10 @@ struct MovementsView: View {
             }
             .scrollClipDisabled()
         }
-        .padding(14)
+        .padding(12)
         .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.hero)
         .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -1959,10 +2118,11 @@ private struct MovementInlineSectionHeader: View {
 
 private struct MovementAdvancedFiltersSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @Binding var selectedTypeFilter: MovementListTypeFilter
     @Binding var selectedCategoryFilters: Set<MovementCategoryFilter>
-    let categoryOptions: [(id: MovementCategoryFilter, title: String, iconName: String, color: Color)]
+    let categoryOptions: [(id: MovementCategoryFilter, title: String, iconName: String, iconRaw: String?, color: Color)]
     var onClearCategories: () -> Void
 
     var body: some View {
@@ -2025,12 +2185,20 @@ private struct MovementAdvancedFiltersSheet: View {
                                 }
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: option.iconName)
-                                        .font(.subheadline.weight(.semibold))
-                                        .symbolRenderingMode(.hierarchical)
-                                        .foregroundStyle(option.color)
-                                        .frame(width: 30, height: 30)
-                                        .background(option.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    if let emoji = CategoryIcon.emoji(from: option.iconRaw) {
+                                        Text(emoji)
+                                            .font(.subheadline)
+                                            .frame(width: 30, height: 30)
+                                            .background(option.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .accessibilityHidden(true)
+                                    } else {
+                                        Image(systemName: option.iconName)
+                                            .font(.subheadline.weight(.semibold))
+                                            .symbolRenderingMode(.hierarchical)
+                                            .foregroundStyle(option.color.categoryForegroundColor(in: colorScheme))
+                                            .frame(width: 30, height: 30)
+                                            .background(option.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
 
                                     Text(option.title)
                                         .foregroundStyle(.primary)
@@ -2039,7 +2207,7 @@ private struct MovementAdvancedFiltersSheet: View {
 
                                     if selectedCategoryFilters.contains(option.id) {
                                         Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(option.color)
+                                            .foregroundStyle(option.color.categoryForegroundColor(in: colorScheme))
                                     }
                                 }
                             }
@@ -2224,8 +2392,8 @@ private struct MovementSummaryView: View {
     let hideBalances: Bool
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
                 SummaryPill(title: "Ingresos", value: totalIncome.masked(hideBalances, code: currencyCode), color: .green)
                 Divider().opacity(0.35)
                 SummaryPill(title: "Gastos", value: totalExpense.masked(hideBalances, code: currencyCode), color: .red)
@@ -2233,7 +2401,7 @@ private struct MovementSummaryView: View {
 
             Divider().opacity(0.25)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 SummaryPill(title: "Balance", value: netBalance.masked(hideBalances, code: currencyCode), color: netBalance >= 0 ? .green : .red)
                 Divider().opacity(0.35)
                 SummaryPill(title: "Movimientos", value: "\(movementCount)", color: .financeAccent)
@@ -2245,23 +2413,23 @@ private struct MovementSummaryView: View {
 
 private struct MovementSummaryLoadingView: View {
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 14)
                     .fill(Color.secondary.opacity(0.14))
-                    .frame(height: 58)
+                    .frame(height: 48)
                 RoundedRectangle(cornerRadius: 14)
                     .fill(Color.secondary.opacity(0.14))
-                    .frame(height: 58)
+                    .frame(height: 48)
             }
 
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color.secondary.opacity(0.12))
-                .frame(height: 34)
+                .frame(height: 30)
 
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color.secondary.opacity(0.12))
-                .frame(height: 34)
+                .frame(height: 30)
         }
         .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
         .redacted(reason: .placeholder)
@@ -2361,7 +2529,8 @@ private struct PendingRecurringMovementRowView: View {
                     id: "category",
                     name: categoryName,
                     iconName: categoryIconName,
-                    color: categoryColor
+                    color: categoryColor,
+                    iconRaw: pending.rule.category?.iconRaw
                 )
             ]
         }()
@@ -2386,6 +2555,8 @@ private struct PendingRecurringMovementRowView: View {
 
 @MainActor
 private struct MovementRowView: View, @MainActor Equatable {
+    @Environment(\.colorScheme) private var colorScheme
+
     let movement: Movement
     let currencyCode: String
     let hideBalances: Bool
@@ -2416,20 +2587,8 @@ private struct MovementRowView: View, @MainActor Equatable {
         return "Saldo: \(resultingBalance.masked(hideBalances, code: currencyCode))"
     }
 
-    private var reimbursementExpectedText: String? {
-        guard movement.type == .expense, movement.isSharedExpense else { return nil }
-        let pending = movement.pendingReimbursementAmount(recoveredAmount: recoveredReimbursementAmount)
-        guard pending > 0 else { return nil }
-        return "Pendiente: \(pending.masked(hideBalances, code: currencyCode))"
-    }
-
     private var detailLines: [String] {
         var lines: [String] = [accountAndBankText]
-
-        if let reimbursementExpectedText {
-            lines.append(reimbursementExpectedText)
-        }
-
         if let balanceAfterText {
             lines.append(balanceAfterText)
         }
@@ -2454,7 +2613,8 @@ private struct MovementRowView: View, @MainActor Equatable {
                 id: "category",
                 name: movement.category?.name ?? "Sin categoría",
                 iconName: movement.category?.iconName ?? "tag",
-                color: movement.category?.color ?? .secondary
+                color: movement.category?.color ?? .secondary,
+                iconRaw: movement.category?.iconRaw
             )
         ]
 
@@ -2484,18 +2644,72 @@ private struct MovementRowView: View, @MainActor Equatable {
     }
 
     var body: some View {
-        RecurringMovementRowContent(
-            type: movement.type,
-            concept: movement.concept,
-            badges: badgeItems,
-            detailLines: detailLines,
-            amountText: displayAmount,
-            amountColor: displayAmountColor,
-            trailingInfoText: personalAmountText,
-            dateText: movement.occurredAt.asSpanishShortDate(),
-            style: .movementListCard
-        )
-        .contentTransition(.opacity)
+        movementIdentity
+            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.038), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+            )
+            .padding(.vertical, 2)
+            .contentTransition(.opacity)
+    }
+
+    private var movementIdentity: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: movement.type.icon)
+                .font(.body.weight(.semibold))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(movement.type.color)
+                .frame(width: 40, height: 40)
+                .background(movement.type.color.opacity(colorScheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 20) {
+                    Text(movement.concept)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    amountColumn
+                        .frame(width: 100, alignment: .trailing)
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(badgeItems) { badge in
+                            CategoryChipView(name: badge.name, iconName: badge.iconName, iconRaw: badge.iconRaw, color: badge.color)
+                                .fixedSize()
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(badgeItems) { badge in
+                            CategoryChipView(name: badge.name, iconName: badge.iconName, iconRaw: badge.iconRaw, color: badge.color)
+                        }
+                    }
+                }
+
+                ForEach(detailLines, id: \.self) { line in
+                    Text(line)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var amountColumn: some View {
+        Text(displayAmount)
+            .font(.headline.weight(.semibold))
+            .foregroundStyle(displayAmountColor)
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.trailing)
     }
 
     private var displayAmount: String {
@@ -2518,9 +2732,4 @@ private struct MovementRowView: View, @MainActor Equatable {
         }
     }
 
-    private var personalAmountText: String? {
-        guard movement.type == .expense, movement.isSharedExpense else { return nil }
-        let signedPersonal = movement.statsExpenseAmount * movement.type.signMultiplier
-        return "Mi parte: \(signedPersonal.masked(hideBalances, code: currencyCode))"
-    }
 }

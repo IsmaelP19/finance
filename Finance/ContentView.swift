@@ -23,6 +23,25 @@ private enum QuickExpenseSheet: Identifiable {
     }
 }
 
+struct CategoryMovementNavigationRequest: Equatable {
+    enum Scope: Equatable {
+        case all
+        case currentMonthExpenses
+    }
+
+    let id = UUID()
+    let categoryID: UUID
+    var scope: Scope = .all
+}
+
+private enum FinanceTab: Hashable {
+    case home
+    case movements
+    case calendar
+    case accounts
+    case settings
+}
+
 /// Vista raíz de la aplicación con navegación inferior por pestañas.
 @MainActor
 struct ContentView: View {
@@ -42,6 +61,9 @@ struct ContentView: View {
     @State private var walletDismissedForRestore = false
     @State private var pendingCrashReport: CrashReport?
     @State private var showingCrashReportAlert = false
+    @State private var selectedTab: FinanceTab = .home
+    @State private var categoryMovementNavigationRequest: CategoryMovementNavigationRequest?
+    @State private var calendarNavigationDate: Date?
 
     private var crashReportAlertMessage: String {
         guard let pendingCrashReport else { return "" }
@@ -55,32 +77,49 @@ struct ContentView: View {
     }
 
     private func tabContent(pendingRecurringCount: Int) -> some View {
-        TabView {
-            ChartsView()
+        TabView(selection: $selectedTab) {
+            ChartsView(onSelectBudgetCategoryMovements: { categoryID in
+                categoryMovementNavigationRequest = CategoryMovementNavigationRequest(
+                    categoryID: categoryID,
+                    scope: .currentMonthExpenses
+                )
+                selectedTab = .movements
+            })
                 .tabItem {
                     Label("Inicio", systemImage: "house.fill")
                 }
+                .tag(FinanceTab.home)
 
-            MovementsView()
+            MovementsView(
+                categoryNavigationRequest: $categoryMovementNavigationRequest,
+                isActiveTab: selectedTab == .movements
+            )
                 .tabItem {
                     Label("Movimientos", systemImage: "arrow.left.arrow.right.circle.fill")
                 }
+                .tag(FinanceTab.movements)
                 .badge(pendingRecurringCount > 0 ? Text("\(pendingRecurringCount)") : nil)
 
-            RecurringCalendarView()
+            RecurringCalendarView(navigationDate: $calendarNavigationDate)
                 .tabItem {
                     Label("Calendario", systemImage: "calendar")
                 }
+                .tag(FinanceTab.calendar)
 
             AccountListView()
                 .tabItem {
                     Label("Cuentas", systemImage: "building.columns")
                 }
+                .tag(FinanceTab.accounts)
 
-            SettingsView()
+            SettingsView(onSelectCategoryMovements: { categoryID in
+                categoryMovementNavigationRequest = CategoryMovementNavigationRequest(categoryID: categoryID)
+                selectedTab = .movements
+            })
                 .tabItem {
                     Label("Ajustes", systemImage: "gearshape.fill")
                 }
+                .tag(FinanceTab.settings)
         }
         .tint(.financeAccent)
         .font(FinanceGlassTokens.Typography.appDefaultFont)
@@ -99,11 +138,15 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
         }
+        .onChange(of: deepLinkRouter.pendingCalendarDate, initial: true) { _, _ in
+            openPendingCalendarDateIfNeeded()
+        }
+        .background(RecurringPaymentReminderSync())
     }
 
     private func alertContent(pendingRecurringCount: Int) -> some View {
         lifecycleContent(pendingRecurringCount: pendingRecurringCount)
-        .alert("Backup más reciente disponible", isPresented: $showingSyncImportPrompt) {
+        .alert("Copia de seguridad más reciente disponible", isPresented: $showingSyncImportPrompt) {
             Button("Ahora no", role: .cancel) {
                 if let pendingSyncExportDate {
                     ManualSyncService.markDismissed(exportDate: pendingSyncExportDate)
@@ -249,6 +292,13 @@ struct ContentView: View {
         quickExpenseSheet = .standard
     }
 
+    private func openPendingCalendarDateIfNeeded() {
+        guard let date = deepLinkRouter.pendingCalendarDate else { return }
+        deepLinkRouter.pendingCalendarDate = nil
+        calendarNavigationDate = date
+        selectedTab = .calendar
+    }
+
     private func handleQuickExpenseSheetDismissal() {
         if walletDismissedForRestore {
             walletDismissedForRestore = false
@@ -335,6 +385,10 @@ struct ContentView: View {
                 modelContext.delete(budget)
             }
 
+            for debt in snapshot.debts {
+                modelContext.delete(debt)
+            }
+
             for category in snapshot.categories {
                 modelContext.delete(category)
             }
@@ -400,7 +454,9 @@ private struct ContentBadgeReader<Content: View>: View {
                 MovementCategory.self,
                 Movement.self,
                 InvestmentSnapshot.self,
-                RecurringMovement.self
+                RecurringMovement.self,
+                Budget.self,
+                Debt.self
             ],
             inMemory: true
         )

@@ -34,6 +34,7 @@ struct BankBalanceDatum: Identifiable {
 
 private struct ChartsDashboardData {
     let totalBalance: Decimal
+    let netWorth: DebtService.NetWorth
     let activeAccountCount: Int
     let typeBalances: [TypeBalanceDatum]
     let pieTypeBalances: [TypeBalanceDatum]
@@ -49,15 +50,21 @@ private struct ChartsDashboardData {
 
 /// Pestana de graficos y resumen del patrimonio.
 struct ChartsView: View {
+    let onSelectBudgetCategoryMovements: (UUID) -> Void
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
     @Query(sort: \BankAccount.name) private var accounts: [BankAccount]
     @Query(sort: \Movement.occurredAt, order: .reverse) private var movements: [Movement]
+    @Query(filter: UncategorizedExpenseAttention.predicate, sort: \Movement.occurredAt, order: .reverse)
+    private var uncategorizedExpenses: [Movement]
     @Query(filter: #Predicate<Movement> { $0.typeRaw == "income" && $0.reimbursementForId != nil })
     private var reimbursementIncomes: [Movement]
     @Query(sort: \Budget.createdAt) private var budgets: [Budget]
+    @Query(sort: \Debt.createdAt) private var debts: [Debt]
+    @Query(sort: \RecurringMovement.updatedAt, order: .reverse) private var recurringMovements: [RecurringMovement]
     @State private var showingDetailedStats = false
     @State private var showingPendingReimbursements = false
     @State private var showingWrappedHistory = false
@@ -114,6 +121,12 @@ struct ChartsView: View {
         let latestWrappedMonth = MonthlyWrappedService.latestClosedMonth(from: movements)
         return ChartsDashboardData(
             totalBalance: totalBalance,
+            netWorth: DebtService.netWorth(
+                accountsBalance: totalBalance,
+                debts: debts,
+                rules: recurringMovements,
+                movements: movements
+            ),
             activeAccountCount: activeAccounts.count,
             typeBalances: typeBalances,
             pieTypeBalances: typeBalances.filter { $0.amount > 0 },
@@ -172,12 +185,23 @@ struct ChartsView: View {
                         patrimonyHeroCard(data: data)
 
                         VStack(spacing: 12) {
+                            if !uncategorizedExpenses.isEmpty {
+                                UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count)
+                            }
                             pendingReimbursementsCard(data: data)
                             wrappedAccessCard(data: data)
                         }
 
                         BudgetsSection(
                             budgets: budgets,
+                            movements: movements,
+                            currencyCode: appCurrencyCode,
+                            onSelectCategoryMovements: onSelectBudgetCategoryMovements
+                        )
+
+                        DebtsSection(
+                            debts: debts,
+                            rules: recurringMovements,
                             movements: movements,
                             currencyCode: appCurrencyCode
                         )
@@ -188,6 +212,9 @@ struct ChartsView: View {
 
                         summarySection(data: data)
                     } else {
+                        if !uncategorizedExpenses.isEmpty {
+                            UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count)
+                        }
                         emptyState
                     }
                 }
@@ -213,11 +240,11 @@ struct ChartsView: View {
                     Button {
                         showingWrappedHistory = true
                     } label: {
-                        Label("Wrapped", systemImage: "sparkles.rectangle.stack")
+                        Label("Resumen", systemImage: "sparkles.rectangle.stack")
                             .labelStyle(.iconOnly)
                             .financeToolbarIconStyle()
                     }
-                    .accessibilityLabel("Abrir wrapped mensual")
+                    .accessibilityLabel("Abrir resumen mensual")
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
@@ -290,7 +317,7 @@ struct ChartsView: View {
 
     private func patrimonyHeroCard(data: ChartsDashboardData) -> some View {
         FinanceHomeHeroCard(
-            totalBalance: data.totalBalance,
+            netWorth: data.netWorth,
             accountCount: data.activeAccountCount,
             currencyCode: appCurrencyCode,
             hideBalances: hideBalances
@@ -353,7 +380,7 @@ struct ChartsView: View {
             }
 
             LazyVGrid(columns: summaryColumns, spacing: 10) {
-                SummaryMetricCard(title: "Patrimonio total", value: data.totalBalance.masked(hideBalances, code: appCurrencyCode), icon: "creditcard")
+                SummaryMetricCard(title: "Patrimonio total", value: data.netWorth.total.masked(hideBalances, code: appCurrencyCode), icon: "creditcard")
                 SummaryMetricCard(title: "Cuentas", value: "\(data.activeAccountCount)", icon: "building.columns")
                 SummaryMetricCard(title: "Bancos", value: "\(data.bankBalances.count)", icon: "building.2")
                 SummaryMetricCard(
@@ -384,13 +411,25 @@ struct ChartsView: View {
 }
 
 private struct FinanceHomeHeroCard: View {
-    let totalBalance: Decimal
+    let netWorth: DebtService.NetWorth
     let accountCount: Int
     let currencyCode: String
     let hideBalances: Bool
 
     private var accountCountText: String {
         "\(accountCount) \(accountCount == 1 ? "cuenta conectada" : "cuentas conectadas")"
+    }
+
+    private var hasBreakdown: Bool { netWorth.debts > 0 || netWorth.assets > 0 }
+
+    private func breakdownRow(_ title: String, _ amount: Decimal, sign: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text("\(hideBalances ? "" : sign)\(amount.masked(hideBalances, code: currencyCode))")
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.white.opacity(0.78))
     }
 
     var body: some View {
@@ -400,7 +439,7 @@ private struct FinanceHomeHeroCard: View {
                     Text("Patrimonio actual")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.74))
-                    Text("Incluye saldos de todas tus cuentas")
+                    Text(hasBreakdown ? "Tus cuentas menos lo que debes" : "Incluye saldos de todas tus cuentas")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white.opacity(0.58))
                 }
@@ -415,12 +454,22 @@ private struct FinanceHomeHeroCard: View {
             }
 
             VStack(alignment: .leading, spacing: 14) {
-                Text(totalBalance.masked(hideBalances, code: currencyCode))
+                Text(netWorth.total.masked(hideBalances, code: currencyCode))
                     .font(.system(size: 44, weight: .medium, design: .rounded))
                     .tracking(-1.2)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.58)
+
+                if hasBreakdown {
+                    VStack(spacing: 6) {
+                        breakdownRow("Cuentas", netWorth.accounts, sign: "")
+                        breakdownRow("Deudas", netWorth.debts, sign: "−")
+                        if netWorth.assets > 0 {
+                            breakdownRow("Bienes financiados", netWorth.assets, sign: "+")
+                        }
+                    }
+                }
 
                 Label(accountCountText, systemImage: "sparkles")
                     .font(.caption.weight(.semibold))
@@ -447,73 +496,6 @@ private struct FinanceHomeHeroCard: View {
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
         )
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct FinanceHomeActionBanner: View {
-    let title: String
-    let value: String?
-    let subtitle: String
-    let systemImage: String
-    let pillText: String
-    let tint: Color
-    let showsChevron: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 44, height: 44)
-                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading)
-
-                    if let value {
-                        Text(value)
-                            .font(.title3.weight(.medium))
-                            .tracking(-0.25)
-                            .foregroundStyle(.primary)
-                    }
-
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-
-                Spacer(minLength: 10)
-
-                VStack(alignment: .trailing, spacing: 10) {
-                    Text(pillText)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(tint, in: Capsule())
-
-                    if showsChevron {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.financeHomeSurface, in: RoundedRectangle(cornerRadius: FinanceGlassTokens.Radius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: FinanceGlassTokens.Radius.card, style: .continuous)
-                    .strokeBorder(Color.financeHomeStroke, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -556,7 +538,7 @@ private struct SummaryMetricCard: View {
     }
 }
 
-private extension Color {
+extension Color {
     static let financeHomeDark = Color(red: 0.098, green: 0.110, blue: 0.122)
     static let financeHomeSurface = Color.primary.opacity(0.055)
     static let financeHomeStroke = Color.primary.opacity(0.08)

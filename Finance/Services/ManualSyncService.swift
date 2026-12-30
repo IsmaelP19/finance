@@ -53,7 +53,7 @@ enum PersistenceOperationError: LocalizedError {
         case .localChangesDetected:
             return "La restauración se canceló porque los datos locales cambiaron mientras se preparaba."
         case .localBackupUnavailable:
-            return "No se pudo crear y verificar el backup local previo."
+            return "No se pudo crear y verificar la copia de seguridad local previa."
         }
     }
 }
@@ -81,9 +81,9 @@ enum ManualSyncService {
             case .cannotAccessFolder:
                 return "No se pudo acceder a la carpeta de sincronización."
             case .noBackupsFound:
-                return "No se encontraron backups en la carpeta configurada."
+                return "No se encontraron copias de seguridad en la carpeta configurada."
             case .preRestoreBackupUnavailable:
-                return "No se pudo crear y verificar el backup previo en la carpeta iCloud Drive configurada."
+                return "No se pudo crear y verificar la copia de seguridad previa en la carpeta de iCloud Drive configurada."
             }
         }
     }
@@ -131,7 +131,8 @@ enum ManualSyncService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws -> BackupInfo {
         try withSyncDirectoryAccess { directoryURL in
             try exportToSyncDirectory(
@@ -142,6 +143,7 @@ enum ManualSyncService {
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
                 budgets: budgets,
+                debts: debts,
                 in: directoryURL
             )
         }
@@ -176,7 +178,8 @@ enum ManualSyncService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws -> (DataExportService.ImportResult, Date) {
         try withSyncDirectoryAccess { directoryURL in
             let latest = try latestBackup(in: directoryURL)
@@ -189,6 +192,7 @@ enum ManualSyncService {
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
                 budgets: budgets,
+                debts: debts,
                 in: directoryURL
             )
             return (importResult, latest.exportDate)
@@ -256,7 +260,8 @@ enum ManualSyncService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws {
         guard isConfigured else { throw SyncError.preRestoreBackupUnavailable }
         try withSyncDirectoryAccess { directoryURL in
@@ -268,6 +273,7 @@ enum ManualSyncService {
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
                 budgets: budgets,
+                debts: debts,
                 in: directoryURL
             )
         }
@@ -409,6 +415,7 @@ enum ManualSyncService {
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
         budgets: [Budget],
+        debts: [Debt],
         in directoryURL: URL
     ) throws -> BackupInfo {
         try withBackupFileSerialization {
@@ -419,7 +426,8 @@ enum ManualSyncService {
                 movements: movements,
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
-                budgets: budgets
+                budgets: budgets,
+                debts: debts
             )
 
             let destinationURL = directoryURL.appendingPathComponent(tempURL.lastPathComponent)

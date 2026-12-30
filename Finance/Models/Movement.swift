@@ -19,6 +19,8 @@ final class Movement {
     var notes: String
     var resultingBalance: Decimal?
     var recurringRuleId: UUID?
+    /// Deuda que reduce este pago. Se conserva aunque cambie o desaparezca su regla.
+    var debtId: UUID?
     var recurringScheduledAt: Date?
     var personalAmount: Decimal?
     var reimbursementForId: UUID?
@@ -152,6 +154,7 @@ nonisolated struct MovementDTO: Codable, Sendable {
     let accountId: UUID?
     let destinationAccountId: UUID?
     let categoryId: UUID?
+    let debtId: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -170,6 +173,7 @@ nonisolated struct MovementDTO: Codable, Sendable {
         case accountId
         case destinationAccountId
         case categoryId
+        case debtId
     }
 
     init(from movement: Movement) {
@@ -189,6 +193,7 @@ nonisolated struct MovementDTO: Codable, Sendable {
         self.accountId = movement.account?.id
         self.destinationAccountId = movement.destinationAccount?.id
         self.categoryId = movement.category?.id
+        self.debtId = movement.debtId
     }
 
     init(from decoder: Decoder) throws {
@@ -209,6 +214,7 @@ nonisolated struct MovementDTO: Codable, Sendable {
         accountId = try container.decodeIfPresent(UUID.self, forKey: .accountId)
         destinationAccountId = try container.decodeIfPresent(UUID.self, forKey: .destinationAccountId)
         categoryId = try container.decodeIfPresent(UUID.self, forKey: .categoryId)
+        debtId = try container.decodeIfPresent(UUID.self, forKey: .debtId)
     }
 
     func toModel() -> Movement {
@@ -228,6 +234,7 @@ nonisolated struct MovementDTO: Codable, Sendable {
             reimbursementForId: reimbursementForId
         )
         movement.id = id
+        movement.debtId = debtId
         movement.createdAt = createdAt
         movement.updatedAt = updatedAt
         return movement

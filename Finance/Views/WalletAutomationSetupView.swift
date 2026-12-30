@@ -6,37 +6,45 @@
 //
 
 import AppIntents
+import CoreTransferable
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Guía para crear en Atajos una automatización personal por cada tarjeta de Wallet.
+/// Guía para crear en Atajos una automatización personal de pagos de Wallet.
 struct WalletAutomationSetupView: View {
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.xLarge) {
-                introduction
-                registrationNotice
-                setupSteps
-                Text("Si prefieres revisar cada pago antes de guardarlo, puedes usar «Preparar gasto desde Wallet». Los pagos en una moneda distinta a la configurada en Finance no se registran automáticamente.")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                shortcutsLink
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.large) {
+                    introduction
+                    templateImport
+                    automationSteps
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, FinanceGlassTokens.Spacing.large)
+                .padding(.bottom, 32)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, FinanceGlassTokens.Spacing.large)
-            .padding(.bottom, 32)
-            .frame(maxWidth: 720, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .background(FinanceGlassBackground().ignoresSafeArea())
+            .navigationTitle("Pagos con Wallet")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cerrar") {
+                        dismiss()
+                    }
+                }
+            }
         }
-        .background(FinanceGlassBackground().ignoresSafeArea())
-        .navigationTitle("Pagos con Wallet")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var introduction: some View {
         VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.small) {
             Label {
-                Text("Una automatización por tarjeta")
+                Text("Configurar en Atajos")
                     .font(.title2.weight(.medium))
                     .foregroundStyle(.primary)
             } icon: {
@@ -45,102 +53,152 @@ struct WalletAutomationSetupView: View {
             }
             .accessibilityAddTraits(.isHeader)
 
-            Text("iOS no permite que Finance cree esta automatización por ti. Debes crear una automatización personal en Atajos para cada tarjeta que quieras usar.")
+            Text("Importa la plantilla y completa estos pasos en Atajos.")
                 .font(.body)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(FinanceGlassTokens.Spacing.xSmall)
-        .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.card)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var registrationNotice: some View {
-        HStack(alignment: .top, spacing: FinanceGlassTokens.Spacing.medium) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.title2)
-                .foregroundStyle(.green)
-                .accessibilityHidden(true)
+    private var templateImport: some View {
+        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.medium) {
+            sectionHeading("Importa la plantilla")
 
-            VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.xSmall) {
-                Text("El gasto se registra automáticamente")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-
-                Text("El pago se guarda sin abrir Finance en la cuenta que elijas para esa tarjeta. Puedes dejar la categoría vacía y asignarla después.")
-                    .font(.body)
+            if let templateURL {
+                ShareLink(
+                    item: WalletShortcutTemplate(url: templateURL),
+                    preview: SharePreview("Plantilla de pagos con Wallet")
+                ) {
+                    Label("Importar plantilla", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityHint("Abre la hoja de compartir para añadir el atajo de Wallet a Atajos.")
+                Text("Si no aparece Atajos, guarda el archivo en Archivos y ábrelo desde allí.")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Label {
+                    Text("No se encuentra la plantilla de Wallet en esta versión de Finance. Actualiza la app o vuelve a intentarlo más tarde.")
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
+                .font(.body)
+                .foregroundStyle(.red)
+                .accessibilityElement(children: .combine)
             }
         }
-        .padding(FinanceGlassTokens.Spacing.xSmall)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(FinanceGlassTokens.Spacing.medium)
         .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.card)
-        .accessibilityElement(children: .combine)
     }
 
-    private var setupSteps: some View {
+    private var templateURL: URL? {
+        Bundle.main.url(forResource: "Finance-Wallet-plantilla-universal", withExtension: "shortcut")
+    }
+
+    private var automationSteps: some View {
         VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.medium) {
-            Text("Configura una tarjeta")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(.primary)
-                .accessibilityAddTraits(.isHeader)
-
-            WalletSetupStep(
-                number: 1,
-                title: "Crea la automatización",
-                detail: "En Atajos, abre Automatización, crea una automatización de tipo Transacción y elige una tarjeta."
-            )
-
-            WalletSetupStep(
-                number: 2,
-                title: "Añade la acción de Finance",
-                detail: "Busca «Registrar gasto desde Wallet» y asigna las variables Importe, Comercio, Tarjeta y Fecha de la transacción. Importe debe recibirse como texto, por ejemplo «12,50» o «12.50», sin separadores de miles. Para una variable del pago, conviértela a texto conservando los decimales."
-            )
+            sectionHeading("En Atajos")
+            WalletSetupStep(number: 1, title: "Selecciona las tarjetas", detail: "Abre la plantilla en Atajos. En «Al usar», marca las tarjetas Wallet de la misma cuenta.")
+            WalletSetupStep(number: 2, title: "Añade Finance", detail: "Debajo de «Texto», añade «Registrar gasto desde Wallet».")
 
             WalletSetupStep(
                 number: 3,
-                title: "Asocia la cuenta bancaria",
-                detail: "Elige una cuenta fija de Finance para esta tarjeta y asigna la moneda real de cada pago (EUR, USD, GBP o JPY). No fijes EUR si esa tarjeta puede pagar en otra moneda. La categoría es opcional."
-            )
-
-            WalletSetupStep(
-                number: 4,
-                title: "Configura la ejecución inmediata",
-                detail: "Selecciona ejecución inmediata y desactiva la confirmación previa si aparece. Repite los pasos por cada tarjeta con su cuenta correspondiente."
-            )
-        }
-    }
-
-    private var shortcutsLink: some View {
-        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.medium) {
-            VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.xSmall) {
-                Text("Abre los Atajos de Finance")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-
-                Text("Este enlace te ayuda a localizar la acción de Finance. No crea ni configura la automatización.")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                title: "Completa los campos",
+                detail: "Elige la cuenta bancaria y asigna:",
+                accessibilityExtra: "Importe: Texto. Comercio: Comercio. Tarjeta: Tarjeta o pase. Fecha: Fecha actual. Moneda: Código de Finance, por ejemplo EUR."
+            ) {
+                WalletFieldRow(label: "Importe", value: "Texto")
+                WalletFieldRow(label: "Comercio", value: "Comercio")
+                WalletFieldRow(label: "Tarjeta", value: "Tarjeta o pase")
+                WalletFieldRow(label: "Fecha", value: "Fecha actual")
+                WalletFieldRow(label: "Moneda", value: "Código de Finance (p. ej. EUR)")
             }
+
+            Text("Activa solo tarjetas que siempre paguen en esa moneda.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            WalletSetupStep(number: 4, title: "Activa la automatización", detail: "En «Al usar», activa «Automatización». En Información → Privacidad, permite ejecutar con el iPhone bloqueado.")
+
+            Text("Finance guarda primero el gasto y después le asigna la categoría: repite la del último pago en ese comercio y, si el comercio es nuevo, consulta el modelo del iPhone. El gasto se guarda aunque no haya una categoría clara. Si el atajo todavía muestra Categoría, quita ese campo.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             ShortcutsLink()
                 .shortcutsLinkStyle(.automaticOutline)
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel("Abrir Atajos de Finance")
-                .accessibilityHint("Abre Atajos para localizar las acciones publicadas por Finance.")
         }
-        .padding(FinanceGlassTokens.Spacing.xSmall)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(FinanceGlassTokens.Spacing.medium)
         .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.card)
+    }
+
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.title3.weight(.medium))
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
-private struct WalletSetupStep: View {
+private struct WalletShortcutTemplate: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(
+            exportedContentType: UTType(importedAs: "com.apple.shortcut", conformingTo: .data)
+        ) { template in
+            SentTransferredFile(template.url)
+        }
+    }
+}
+
+private struct WalletFieldRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: FinanceGlassTokens.Spacing.small) {
+            Text(label)
+                .foregroundStyle(.primary)
+            Spacer(minLength: FinanceGlassTokens.Spacing.small)
+            Text(value)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WalletSetupStep<Content: View>: View {
     @ScaledMetric(relativeTo: .headline) private var markerSize = 36.0
 
     let number: Int
     let title: String
     let detail: String
+    let accessibilityExtra: String?
+    let content: Content
+
+    init(
+        number: Int,
+        title: String,
+        detail: String,
+        accessibilityExtra: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.number = number
+        self.title = title
+        self.detail = detail
+        self.accessibilityExtra = accessibilityExtra
+        self.content = content()
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: FinanceGlassTokens.Spacing.medium) {
@@ -150,28 +208,39 @@ private struct WalletSetupStep: View {
                 .frame(width: markerSize, height: markerSize)
                 .background(Color.financeAccent.opacity(0.12), in: Circle())
                 .accessibilityHidden(true)
-
             VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.xSmall) {
                 Text(title)
                     .font(.headline)
                     .foregroundStyle(.primary)
-
                 Text(detail)
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                content
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(FinanceGlassTokens.Spacing.xSmall)
-        .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.row)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Paso \(number): \(title). \(detail)")
+        .accessibilityLabel(accessibilityLabelText)
+    }
+
+    private var accessibilityLabelText: String {
+        var label = "Paso \(number): \(title). \(detail)"
+        if let accessibilityExtra, !accessibilityExtra.isEmpty {
+            label += " \(accessibilityExtra)"
+        }
+        return label
+    }
+}
+
+extension WalletSetupStep where Content == EmptyView {
+    init(number: Int, title: String, detail: String, accessibilityExtra: String? = nil) {
+        self.init(number: number, title: title, detail: detail, accessibilityExtra: accessibilityExtra) {
+            EmptyView()
+        }
     }
 }
 
 #Preview {
-    NavigationStack {
-        WalletAutomationSetupView()
-    }
+    WalletAutomationSetupView()
 }

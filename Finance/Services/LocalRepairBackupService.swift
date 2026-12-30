@@ -21,7 +21,7 @@ enum LocalRepairBackupService {
         var errorDescription: String? {
             switch self {
             case .backupUnavailable:
-                return "No se pudo crear y verificar el backup local previo."
+                return "No se pudo crear y verificar la copia de seguridad local previa."
             }
         }
     }
@@ -36,7 +36,8 @@ enum LocalRepairBackupService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws -> BackupInfo {
         let directoryURL = try backupDirectoryURL()
         let tempURL = try DataExportService.exportData(
@@ -46,7 +47,8 @@ enum LocalRepairBackupService {
             movements: movements,
             investmentSnapshots: investmentSnapshots,
             recurringMovements: recurringMovements,
-            budgets: budgets
+            budgets: budgets,
+            debts: debts
         )
 
         let destinationURL = directoryURL.appendingPathComponent(backupFileName())

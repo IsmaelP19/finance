@@ -142,6 +142,9 @@ private final class RecurringOccurrenceIndexCache {
 }
 
 struct RecurringCalendarView: View {
+    /// Día solicitado desde un aviso; se consume al mostrarlo.
+    @Binding var navigationDate: Date?
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
@@ -382,6 +385,14 @@ struct RecurringCalendarView: View {
         return map
     }
 
+    private func showDay(_ date: Date) {
+        let day = recurringCalendar.startOfDay(for: date)
+        let month = monthStart(for: day)
+        selectedDate = day
+        visibleMonthDate = month
+        setCalendarHeightMonthDate(month)
+    }
+
     private func monthStart(for date: Date) -> Date {
         recurringCalendar.date(
             from: recurringCalendar.dateComponents([.year, .month], from: date)
@@ -396,7 +407,8 @@ struct RecurringCalendarView: View {
                     DecoratedRecurringCalendarView(
                         selectedDate: $selectedDate,
                         visibleMonthDate: $visibleMonthDate,
-                        decorations: decoratedDates
+                        decorations: decoratedDates,
+                        onUserMonthSettled: setCalendarHeightMonthDate
                     )
                     .frame(height: calendarBlockHeight)
                     .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
@@ -438,9 +450,18 @@ struct RecurringCalendarView: View {
             .onAppear {
                 invalidateOccurrenceCache()
                 refreshOccurrenceIndexIfNeeded()
+                if let navigationDate {
+                    selectedDate = recurringCalendar.startOfDay(for: navigationDate)
+                    self.navigationDate = nil
+                }
                 let initialMonth = monthStart(for: selectedDate)
                 visibleMonthDate = initialMonth
                 setCalendarHeightMonthDate(initialMonth)
+            }
+            .onChange(of: navigationDate) { _, newValue in
+                guard let newValue else { return }
+                navigationDate = nil
+                showDay(newValue)
             }
             .onChange(of: selectedDate) { _, newValue in
                 let newMonthStart = monthStart(for: newValue)
@@ -475,7 +496,6 @@ struct RecurringCalendarView: View {
                 invalidateOccurrenceCache()
             }
             .onChange(of: visibleMonthDate) { _, newValue in
-                scheduleCalendarHeightUpdate(for: newValue)
                 if !recurringCalendar.isDate(selectedDate, equalTo: newValue, toGranularity: .month) {
                     selectedDate = newValue
                 }
@@ -518,11 +538,7 @@ struct RecurringCalendarView: View {
 
                     if shouldShowTodayShortcut {
                         RecurringCalendarTodayButton {
-                            let today = recurringCalendar.startOfDay(for: Date())
-                            let todayMonth = monthStart(for: today)
-                            selectedDate = today
-                            visibleMonthDate = todayMonth
-                            setCalendarHeightMonthDate(todayMonth)
+                            showDay(Date())
                         }
                     }
                 }
@@ -1057,6 +1073,7 @@ private struct DecoratedRecurringCalendarView: UIViewRepresentable {
     @Binding var selectedDate: Date
     @Binding var visibleMonthDate: Date
     let decorations: [Date: RecurringCalendarStatus]
+    let onUserMonthSettled: (Date) -> Void
 
     func makeUIView(context: Context) -> UIView {
         let containerView = UIView()
@@ -1109,6 +1126,7 @@ private struct DecoratedRecurringCalendarView: UIViewRepresentable {
         weak var calendarView: UICalendarView?
         var calendar: Calendar = Calendar(identifier: .gregorian)
         var decorationMap: [DateComponents: RecurringCalendarStatus] = [:]
+        private var heightUpdateTask: DispatchWorkItem?
 
         init(parent: DecoratedRecurringCalendarView) {
             self.parent = parent
@@ -1190,6 +1208,35 @@ private struct DecoratedRecurringCalendarView: UIViewRepresentable {
             if parent.visibleMonthDate != normalizedMonthStart {
                 parent.visibleMonthDate = normalizedMonthStart
             }
+            scheduleHeightUpdateWhenIdle()
+        }
+
+        private func scheduleHeightUpdateWhenIdle() {
+            heightUpdateTask?.cancel()
+
+            let task = DispatchWorkItem { [weak self] in
+                guard let self, let calendarView = self.calendarView else { return }
+                guard !self.isCalendarScrolling(in: calendarView) else {
+                    self.scheduleHeightUpdateWhenIdle()
+                    return
+                }
+
+                let visible = calendarView.visibleDateComponents
+                guard let date = self.calendar.date(from: DateComponents(year: visible.year, month: visible.month, day: 1)) else { return }
+                self.heightUpdateTask = nil
+                self.parent.onUserMonthSettled(date)
+            }
+
+            heightUpdateTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: task)
+        }
+
+        private func isCalendarScrolling(in view: UIView) -> Bool {
+            if let scrollView = view as? UIScrollView,
+               (scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating) {
+                return true
+            }
+            return view.subviews.contains { isCalendarScrolling(in: $0) }
         }
 
         func calendarView(_ calendarView: UICalendarView, decorationFor dateComponents: DateComponents) -> UICalendarView.Decoration? {
@@ -1621,7 +1668,8 @@ private struct RecurringCalendarRow: View {
                     id: "category",
                     name: categoryName,
                     iconName: categoryIconName,
-                    color: categoryColor
+                    color: categoryColor,
+                    iconRaw: occurrence.rule.category?.iconRaw
                 )
             ]
         }()
@@ -1640,7 +1688,7 @@ private struct RecurringCalendarRow: View {
 }
 
 #Preview {
-    RecurringCalendarView()
+    RecurringCalendarView(navigationDate: .constant(nil))
         .modelContainer(
             for: [
                 Bank.self,
@@ -1648,7 +1696,8 @@ private struct RecurringCalendarRow: View {
                 MovementCategory.self,
                 Movement.self,
                 InvestmentSnapshot.self,
-                RecurringMovement.self
+                RecurringMovement.self,
+                Debt.self
             ],
             inMemory: true
         )

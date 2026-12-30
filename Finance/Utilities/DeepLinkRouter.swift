@@ -15,6 +15,8 @@ final class DeepLinkRouter {
     static let shared = DeepLinkRouter()
 
     var pendingAddExpense = false
+    /// Día que debe mostrar el Calendario al tocar un aviso de pago recurrente.
+    var pendingCalendarDate: Date?
     var walletExpenseDraftRevision = 0
 
     func notifyWalletExpenseDraftAvailable() {

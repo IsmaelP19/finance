@@ -561,6 +561,7 @@ struct MovementStatsView: View {
                 }
                 .padding()
                 .padding(.bottom, 24)
+                .containerRelativeFrame(.horizontal)
             }
             .financeGlassPageBackground()
             .navigationTitle("Estadísticas")
@@ -569,7 +570,7 @@ struct MovementStatsView: View {
                     Button {
                         showingWrappedHistory = true
                     } label: {
-                        Label("Wrapped", systemImage: "sparkles.rectangle.stack")
+                        Label("Resumen", systemImage: "sparkles.rectangle.stack")
                             .labelStyle(.iconOnly)
                             .financeToolbarIconStyle()
                     }
@@ -681,7 +682,7 @@ struct MovementStatsView: View {
                     FinanceEmptyStateContent(
                         "Sin datos para este periodo",
                         systemImage: "calendar.badge.exclamationmark",
-                        description: Text("Prueba otro periodo o registra snapshots de inversión para las fechas seleccionadas")
+                        description: Text("Prueba otro periodo o registra valores de inversión para las fechas seleccionadas")
                     )
 
                     if selectedDateFilter != .all {
@@ -992,7 +993,7 @@ struct MovementStatsView: View {
             Label("Evolución de patrimonio", systemImage: "chart.xyaxis.line")
                 .font(.headline)
 
-            Text("Periodo: \(monthlyAnalysisLabel)")
+            Text("Periodo: \(monthlyAnalysisLabel). Solo saldos de cuentas, sin deudas.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -1266,6 +1267,7 @@ struct MovementStatsView: View {
                 id: key,
                 name: first.category?.name ?? "Sin categoría",
                 iconName: first.category?.iconName ?? "tag",
+                iconRaw: first.category?.iconRaw,
                 color: first.category?.color ?? .gray,
                 amount: total,
                 movementCount: groupedMovements.count

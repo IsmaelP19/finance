@@ -201,7 +201,7 @@ struct WalletExpenseDraftTests {
     @MainActor private func makeWalletContext() throws -> ModelContext {
         let schema = Schema([
             Bank.self, BankAccount.self, MovementCategory.self, Movement.self,
-            InvestmentSnapshot.self, RecurringMovement.self, Budget.self, BudgetItem.self
+            InvestmentSnapshot.self, RecurringMovement.self, Budget.self, BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
