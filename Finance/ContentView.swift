@@ -151,7 +151,7 @@ struct ContentView: View {
         }
         .background(RecurringPaymentReminderSync())
         .background(BalanceShortfallReminderSync())
-        .background(AutomaticTransferSync(isBlocked: isPresentingBlockingContent))
+        .background(AutomaticMovementSync(isBlocked: isPresentingBlockingContent))
     }
 
     private func alertContent(pendingRecurringCount: Int) -> some View {

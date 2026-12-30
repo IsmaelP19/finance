@@ -53,7 +53,7 @@ struct AddMovementView: View {
     @State private var recurringStartDate: Date = Date()
     @State private var recurringHasEndDate = false
     @State private var recurringEndDate: Date = Date()
-    @State private var registersTransferAutomatically = false
+    @State private var registersAutomatically = false
     @State private var recurringEditScope: RecurringMovementEditScope = .occurrenceOnly
     @State private var isSharedExpense = false
     @State private var personalAmountText: String = ""
@@ -647,6 +647,8 @@ struct AddMovementView: View {
                                                     .tag(frequency)
                                             }
                                         }
+                                        // Las cuotas de una deuda son siempre mensuales.
+                                        .disabled(linkedRecurringRuleForEditing.debtId != nil)
 
                                         Toggle("Fecha de fin", isOn: $recurringHasEndDate)
 
@@ -659,7 +661,7 @@ struct AddMovementView: View {
                                             )
                                         }
 
-                                        automaticTransferToggle
+                                        automaticRegistrationToggle
 
                                         Text("La plantilla se actualizará desde la ocurrencia programada del \(recurringStartDate.asSpanishShortDate()). Los movimientos anteriores conservarán sus importes reales.")
                                             .font(.caption)
@@ -703,7 +705,7 @@ struct AddMovementView: View {
                                         )
                                     }
 
-                                    automaticTransferToggle
+                                    automaticRegistrationToggle
 
                                     Text(recurringExplanation)
                                         .font(.caption)
@@ -913,7 +915,7 @@ struct AddMovementView: View {
 
             if let recurring = linkedRecurringRule(for: movementToEdit) {
                 isRecurring = recurring.isActive
-                registersTransferAutomatically = recurring.registersAutomatically
+                registersAutomatically = recurring.registersAutomatically
                 recurringEditScope = .occurrenceOnly
                 recurringFrequency = recurring.frequency
                 recurringStartDate = recurringCalendar.startOfDay(
@@ -1489,29 +1491,34 @@ struct AddMovementView: View {
     }
 
     @ViewBuilder
-    private var automaticTransferToggle: some View {
-        if movementType == .transfer {
-            Toggle("Anotarla automáticamente", isOn: $registersTransferAutomatically)
-                .tint(movementTint)
-        }
+    private var automaticRegistrationToggle: some View {
+        Toggle(
+            movementType == .transfer ? "Anotarla automáticamente" : "Anotarlo automáticamente",
+            isOn: $registersAutomatically
+        )
+        .tint(movementTint)
     }
 
     private var recurringExplanation: String {
-        guard movementType == .transfer else {
-            return "Se guardará como pendiente recurrente. No afectará al saldo hasta confirmar el cobro/pago."
+        let isTransfer = movementType == .transfer
+        guard registersAutomatically else {
+            return isTransfer
+                ? "Se guardará como pendiente. No moverá el saldo de las cuentas hasta que la confirmes."
+                : "Se guardará como pendiente recurrente. No afectará al saldo hasta confirmar el cobro/pago."
         }
-        guard registersTransferAutomatically else {
-            return "Se guardará como pendiente. No moverá el saldo de las cuentas hasta que la confirmes."
+        var text = isTransfer
+            ? "Al llegar el día se anotará cuando abras la app y moverá el saldo de las dos cuentas. Finance no mueve dinero: prográmala también en tu banco."
+            : "Al llegar el día se anotará con este importe cuando abras la app. Si el importe cambia cada vez, como la luz o el agua, es mejor confirmarlo a mano."
+        if recurringCalendar.startOfDay(for: recurringStartDate) < recurringCalendar.startOfDay(for: Date()) {
+            text += isTransfer
+                ? " También se anotarán las que ya han pasado desde la fecha elegida."
+                : " También se anotarán los que ya han pasado desde la fecha elegida."
         }
-        let base = "Al llegar el día se anotará cuando abras la app y moverá el saldo de las dos cuentas. Finance no mueve dinero: prográmala también en tu banco."
-        guard recurringCalendar.startOfDay(for: recurringStartDate) < recurringCalendar.startOfDay(for: Date()) else {
-            return base
-        }
-        return base + " También se anotarán las que ya han pasado desde la fecha elegida."
+        return text
     }
 
     private func automaticRegistrationStart(_ date: Date) -> Date? {
-        movementType == .transfer && registersTransferAutomatically ? date : nil
+        registersAutomatically ? date : nil
     }
 
     private func saveContextAndDismiss(

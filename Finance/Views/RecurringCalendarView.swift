@@ -701,10 +701,8 @@ struct RecurringCalendarView: View {
                 resumeRecurrence(occurrence)
             }
         }
-        if occurrence.rule.type == .transfer {
-            Button(occurrence.rule.registersAutomatically ? "Confirmarla a mano" : "Anotarla automáticamente") {
-                toggleAutomaticTransfer(occurrence)
-            }
+        Button(occurrence.rule.automaticToggleTitle) {
+            toggleAutomaticRegistration(occurrence)
         }
         Button("Finalizar recurrencia", role: .destructive) {
             endRecurrence(occurrence)
@@ -922,9 +920,9 @@ struct RecurringCalendarView: View {
         }
     }
 
-    private func toggleAutomaticTransfer(_ occurrence: RecurringCalendarOccurrence) {
+    private func toggleAutomaticRegistration(_ occurrence: RecurringCalendarOccurrence) {
         do {
-            try AutomaticTransferService.setAutomatic(
+            try AutomaticMovementService.setAutomatic(
                 !occurrence.rule.registersAutomatically,
                 for: occurrence.rule, from: occurrence.dueDate, in: modelContext
             )
@@ -932,7 +930,7 @@ struct RecurringCalendarView: View {
             HapticFeedback.success()
         } catch {
             modelContext.rollback()
-            actionAlertMessage = "No se pudo cambiar la transferencia: \(error.localizedDescription)"
+            actionAlertMessage = "No se pudo cambiar el registro automático: \(error.localizedDescription)"
             showingActionAlert = true
         }
     }
@@ -1672,7 +1670,10 @@ private struct RecurringCalendarRow: View {
     }
 
     private var pillTitle: String {
-        status == .pending && occurrence.rule.registersAutomatically ? "Automática" : status.title
+        let isAutomatic = occurrence.rule.registersAutomatically(
+            on: occurrence.dueDate, calendar: RecurringMovementService.recurrenceCalendar
+        )
+        return status == .pending && isAutomatic ? "Automático" : status.title
     }
 
     var body: some View {

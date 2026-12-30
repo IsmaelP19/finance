@@ -11,6 +11,9 @@ import SwiftData
 enum RecurringMovementFrequency: String, CaseIterable, Codable, Identifiable {
     case weekly = "weekly"
     case monthly = "monthly"
+    case bimonthly = "bimonthly"
+    case quarterly = "quarterly"
+    case semiannual = "semiannual"
     case yearly = "yearly"
 
     var id: String { rawValue }
@@ -21,14 +24,32 @@ enum RecurringMovementFrequency: String, CaseIterable, Codable, Identifiable {
             return "Semanal"
         case .monthly:
             return "Mensual"
+        case .bimonthly:
+            return "Bimestral"
+        case .quarterly:
+            return "Trimestral"
+        case .semiannual:
+            return "Semestral"
         case .yearly:
             return "Anual"
+        }
+    }
+
+    /// Meses entre dos fechas. `nil` si la frecuencia se cuenta en días.
+    var monthInterval: Int? {
+        switch self {
+        case .weekly: return nil
+        case .monthly: return 1
+        case .bimonthly: return 2
+        case .quarterly: return 3
+        case .semiannual: return 6
+        case .yearly: return 12
         }
     }
 }
 
 /// Plantilla de movimiento recurrente.
-/// No impacta el saldo hasta que el usuario confirma la ocurrencia pendiente.
+/// No impacta el saldo hasta que se confirma cada ocurrencia, a mano o al abrir la app.
 @Model
 final class RecurringMovement {
     var id: UUID
@@ -44,8 +65,8 @@ final class RecurringMovement {
     var skippedOccurrenceDatesData: Data = Data()
     /// Deuda cuya cuota representa esta regla.
     var debtId: UUID?
-    /// Solo en transferencias: si tiene valor, las ocurrencias desde ese día se
-    /// anotan solas al abrir la app. Sin valor, hay que confirmarlas.
+    /// Si tiene valor, las ocurrencias desde ese día se anotan solas al abrir la
+    /// app. Sin valor, hay que confirmarlas.
     var autoRegisterFrom: Date?
     var createdAt: Date
     var updatedAt: Date
@@ -61,7 +82,24 @@ final class RecurringMovement {
     }
 
     var registersAutomatically: Bool {
-        type == .transfer && autoRegisterFrom != nil
+        autoRegisterFrom != nil
+    }
+
+    /// La última cuota de una deuda puede tener otro importe: siempre se confirma a mano.
+    func registersAutomatically(on dueDate: Date, calendar: Calendar) -> Bool {
+        guard registersAutomatically else { return false }
+        guard debtId != nil, isActive, let endDate else { return true }
+        return calendar.compare(dueDate, to: endDate, toGranularity: .month) == .orderedAscending
+    }
+
+    /// Acción para cambiar entre registro automático y confirmación manual.
+    var automaticToggleTitle: String {
+        switch (type == .transfer, registersAutomatically) {
+        case (true, true): return "Confirmarla a mano"
+        case (true, false): return "Anotarla automáticamente"
+        case (false, true): return "Confirmarlo a mano"
+        case (false, false): return "Anotarlo automáticamente"
+        }
     }
 
     /// Una transferencia necesita sus dos cuentas activas para poder registrarse.

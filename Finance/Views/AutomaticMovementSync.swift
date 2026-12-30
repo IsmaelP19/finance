@@ -1,15 +1,15 @@
 //
-//  AutomaticTransferSync.swift
+//  AutomaticMovementSync.swift
 //  Finance
 //
 
 import SwiftUI
 import SwiftData
 
-/// Vista invisible que anota las transferencias automáticas al abrir la app o al
-/// cambiar una regla, y pregunta si alguna parece ya apuntada a mano.
-struct AutomaticTransferSync: View {
-    static let didChangeMovements = Notification.Name("AutomaticTransferSync.didChangeMovements")
+/// Vista invisible que anota los recurrentes automáticos al abrir la app o al
+/// cambiar una regla, y pregunta si alguno parece ya apuntado.
+struct AutomaticMovementSync: View {
+    static let didChangeMovements = Notification.Name("AutomaticMovementSync.didChangeMovements")
 
     private struct Trigger: Equatable {
         let isBlocked: Bool
@@ -27,7 +27,7 @@ struct AutomaticTransferSync: View {
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
 
     @State private var refreshedAt = Date()
-    @State private var duplicates: [AutomaticTransferService.PossibleDuplicate] = []
+    @State private var duplicates: [AutomaticMovementService.PossibleDuplicate] = []
     /// «Decidir después»: no se vuelve a preguntar hasta reabrir la app.
     @State private var postponedIDs: Set<String> = []
     @State private var errorMessage: String?
@@ -46,24 +46,24 @@ struct AutomaticTransferSync: View {
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .task(id: trigger) { await registerDueTransfers() }
+            .task(id: trigger) { await registerDueMovements() }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active { refreshedAt = Date() }
             }
             .alert(
-                "¿Es la misma transferencia?",
+                "¿Es el mismo movimiento?",
                 isPresented: Binding(
                     get: { !isBlocked && !duplicates.isEmpty },
                     set: { _ in }
                 ),
                 presenting: duplicates.first
             ) { duplicate in
-                Button("Sí, es la misma") {
-                    resolve(duplicate) { try AutomaticTransferService.link(duplicate, in: modelContext) }
+                Button("Sí, es el mismo") {
+                    resolve(duplicate) { try AutomaticMovementService.link(duplicate, in: modelContext) }
                 }
-                Button("No, anotar otra") {
+                Button("No, anotar otro") {
                     resolve(duplicate) {
-                        _ = try AutomaticTransferService.register(
+                        _ = try AutomaticMovementService.register(
                             rule: duplicate.rule, dueDate: duplicate.dueDate,
                             currencyCode: currencyCode, in: modelContext
                         )
@@ -74,10 +74,10 @@ struct AutomaticTransferSync: View {
                     duplicates.removeAll { $0.id == duplicate.id }
                 }
             } message: { duplicate in
-                Text("«\(duplicate.rule.concept)» toca el \(duplicate.dueDate.asSpanishShortDate()) y ya hay una transferencia de \(duplicate.movement.amount.masked(hideBalances, code: currencyCode)) entre las mismas cuentas el \(duplicate.movement.occurredAt.asSpanishShortDate()).")
+                Text(message(for: duplicate))
             }
             .alert(
-                "No se pudo anotar la transferencia",
+                "No se pudo anotar el movimiento",
                 isPresented: Binding(
                     get: { errorMessage != nil },
                     set: { if !$0 { errorMessage = nil } }
@@ -89,7 +89,13 @@ struct AutomaticTransferSync: View {
             }
     }
 
-    private func registerDueTransfers() async {
+    private func message(for duplicate: AutomaticMovementService.PossibleDuplicate) -> String {
+        let movement = duplicate.movement
+        let accounts = movement.type == .transfer ? "entre las mismas cuentas" : "en la misma cuenta"
+        return "«\(duplicate.rule.concept)» toca el \(duplicate.dueDate.asSpanishShortDate()) y ya tienes «\(movement.concept)», de \(movement.amount.masked(hideBalances, code: currencyCode)), \(accounts) el \(movement.occurredAt.asSpanishShortDate())."
+    }
+
+    private func registerDueMovements() async {
         guard !isBlocked, rules.contains(where: \.registersAutomatically) else {
             duplicates = []
             return
@@ -99,7 +105,7 @@ struct AutomaticTransferSync: View {
         guard !Task.isCancelled, !PersistenceOperationCoordinator.shared.isBusy else { return }
 
         do {
-            let outcome = try AutomaticTransferService.registerDueTransfers(
+            let outcome = try AutomaticMovementService.registerDueMovements(
                 currencyCode: currencyCode, in: modelContext
             )
             duplicates = outcome.possibleDuplicates.filter { !postponedIDs.contains($0.id) }
@@ -114,7 +120,7 @@ struct AutomaticTransferSync: View {
         }
     }
 
-    private func resolve(_ duplicate: AutomaticTransferService.PossibleDuplicate, action: () throws -> Void) {
+    private func resolve(_ duplicate: AutomaticMovementService.PossibleDuplicate, action: () throws -> Void) {
         do {
             try action()
             NotificationCenter.default.post(name: Self.didChangeMovements, object: nil)

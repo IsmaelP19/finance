@@ -76,7 +76,7 @@ struct RecurringTransferTests {
         #expect(duplicate.movement.id == manual.id)
         #expect(store.source.balance == 1000)
 
-        try AutomaticTransferService.link(duplicate, in: store.context)
+        try AutomaticMovementService.link(duplicate, in: store.context)
         let after = try register(store, now: day(2027, 1, 15))
         #expect(after.registered.isEmpty && after.possibleDuplicates.isEmpty)
         #expect(store.source.balance == 1000)
@@ -289,8 +289,8 @@ struct RecurringTransferTests {
         return Store(context: context, source: source, destination: destination, rule: rule)
     }
 
-    private func register(_ store: Store, now: Date) throws -> AutomaticTransferService.Outcome {
-        try AutomaticTransferService.registerDueTransfers(
+    private func register(_ store: Store, now: Date) throws -> AutomaticMovementService.Outcome {
+        try AutomaticMovementService.registerDueMovements(
             currencyCode: "EUR", in: store.context, now: now, calendar: calendar
         )
     }
