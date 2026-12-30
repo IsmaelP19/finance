@@ -61,7 +61,8 @@ extension Decimal {
             return HideBalances.mask
         }
         let amount = AppNumberFormatter.decimal.string(from: self as NSDecimalNumber) ?? "0,00"
-        return "\(amount) \(AppNumberFormatter.currencySymbol(for: code))"
+        // Espacio duro: el símbolo nunca cae solo a la línea siguiente.
+        return "\(amount)\u{00A0}\(AppNumberFormatter.currencySymbol(for: code))"
     }
 
     /// Devuelve `HideBalances.mask` si `hidden` es true, o el importe formateado si es false.
@@ -105,7 +106,7 @@ enum EditableAmount {
     /// Convierte texto de campo editable a `Decimal`.
     /// Ejemplos: `"2.426,83"` → 2426.83 · `"13,20"` → 13.20 · `"1.000"` → 1000
     nonisolated static func parse(_ text: String) -> Decimal? {
-        let cleaned = text.replacingOccurrences(of: " ", with: "")
+        let cleaned = text.replacingOccurrences(of: "[ \u{00A0}]", with: "", options: .regularExpression)
         guard !cleaned.isEmpty else { return nil }
 
         if cleaned.contains(",") {
@@ -125,7 +126,7 @@ enum EditableAmount {
     /// Limita la entrada a dígitos, separador de miles `.` y una coma decimal.
     /// No convierte `.` en `,` para evitar corromper valores como `"2.426,83"`.
     nonisolated static func sanitizeInput(_ text: String) -> String {
-        let trimmed = text.replacingOccurrences(of: " ", with: "")
+        let trimmed = text.replacingOccurrences(of: "[ \u{00A0}]", with: "", options: .regularExpression)
         var output = ""
         var hasDecimalSeparator = false
 

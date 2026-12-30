@@ -12,67 +12,33 @@ private struct PendingReimbursementRow: View {
     let pendingAmount: Decimal
     let currencyCode: String
 
-    private var iconName: String {
-        movement.category?.iconName ?? "person.2.fill"
-    }
-
-    private var iconColor: Color {
-        movement.category?.color ?? .orange
-    }
-
-    private var accountDisplayText: String? {
-        guard let account = movement.account else { return nil }
-        guard let bankName = account.bank?.name, !bankName.isEmpty else { return account.name }
-        return "\(account.name) (\(bankName))"
-    }
-
     var body: some View {
-        HStack(spacing: 14) {
-            if movement.category?.emoji != nil {
-                CategoryIconView(iconRaw: movement.category?.iconRaw, color: iconColor, size: 46)
-            } else {
-                FinanceGlassIconBadge(systemName: iconName, tint: iconColor, size: 46)
+        HStack(spacing: 12) {
+            if let category = movement.category {
+                CategoryIconView(iconRaw: category.iconRaw, color: category.color, size: 32)
             }
-
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(movement.concept)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
                     .lineLimit(2)
-
-                Text(movement.occurredAt.asSpanishShortDate())
+                Text([movement.occurredAt.asSpanishShortDate(), movement.account?.name].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-
-                if let accountDisplayText {
-                    Text(accountDisplayText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 12)
-
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(pendingAmount.masked(hideBalances, code: currencyCode))
-                    .font(.headline)
-                    .fontWeight(.bold)
-                    .foregroundStyle(Color.orange)
                     .lineLimit(1)
-
-                Text("Pendiente")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
+            Spacer(minLength: 8)
+            Text(pendingAmount.masked(hideBalances, code: currencyCode))
+                .fontWeight(.medium)
+                .monospacedDigit()
+                .lineLimit(1)
         }
-        .financeElevatedRow()
-        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct PendingReimbursementsListView: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(HideBalances.storageKey) private var hideBalances = false
 
     let movements: [Movement]
     let recoveredReimbursementAmountsByExpenseID: [UUID: Decimal]
@@ -105,34 +71,19 @@ struct PendingReimbursementsListView: View {
         let totalPendingAmount = entries.reduce(Decimal(0)) { $0 + $1.pendingAmount }
 
         NavigationStack {
-            List {
+            Form {
                 if entries.isEmpty {
                     FinanceEmptyStateContent(
-                        "Sin saldo pendiente",
+                        "Nadie te debe nada",
                         systemImage: "checkmark.circle",
-                        description: Text("No hay movimientos compartidos con reembolsos pendientes.")
+                        description: Text("Aquí verás lo que falta por devolverte de tus gastos compartidos.")
                     )
-                    .financeGlassClearListRow()
+                    .financeGlassFormSection()
                 } else {
                     Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Total por recibir", systemImage: "arrow.down.circle.fill")
-                                .font(.subheadline)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.secondary)
-
-                            Text(totalPendingAmount.asCurrency(code: currencyCode))
-                                .font(.system(size: 30, weight: .bold, design: .rounded))
-                                .foregroundStyle(.primary)
-
-                            Text(entries.count == 1 ? "1 movimiento con cobro pendiente" : "\(entries.count) movimientos con cobro pendiente")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                            .financeGlassCard()
-                            .financeGlassClearListRow()
+                        FinanceValueRow("En total", value: totalPendingAmount.masked(hideBalances, code: currencyCode))
                     }
+                    .financeGlassFormSection()
 
                     Section {
                         ForEach(entries, id: \.movement.id) { entry in
@@ -146,23 +97,21 @@ struct PendingReimbursementsListView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .financeGlassClearListRow()
                         }
-                    } header: {
-                        FinanceGlassSectionHeader(title: "Movimientos compartidos", systemImage: "person.2.fill", subtitle: "Toca para ver el detalle y registrar reembolso")
+                    } footer: {
+                        Text("Toca un gasto para anotar que te lo han devuelto.")
                     }
+                    .financeGlassFormSection()
                 }
             }
-            .navigationTitle("Saldo pendiente")
+            .financeFormContainer()
+            .navigationTitle("Te deben")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") {
-                        dismiss()
-                    }
+                    FinanceCloseButton { dismiss() }
                 }
             }
-            .financeGlassListContainer()
         }
         .sheet(item: $selectedMovement) { selection in
             MovementDetailView(

@@ -1,185 +1,104 @@
-# Design System Inspired by Revolut
+# Diseño de Finance
 
-## 1. Visual Theme & Atmosphere
+App personal de iPhone en español. Mínimo iOS 26. La pantalla debe poder leerse en dos segundos y rellenarse sin conocer el vocabulario del banco.
 
-Revolut's website is fintech confidence distilled into pixels — a design system that communicates "your money is in capable hands" through massive typography, generous whitespace, and a disciplined neutral palette. The visual language is built on Aeonik Pro, a geometric grotesque that creates billboard-scale headlines at 136px with weight 500 and aggressive negative tracking (-2.72px). This isn't subtle branding; it's fintech at stadium scale.
+## 1. Principios
 
-The color system is built on a comprehensive `--rui-*` (Revolut UI) token architecture with semantic naming for every state: danger (`#e23b4a`), warning (`#ec7e00`), teal (`#00a87e`), blue (`#494fdf`), deep-pink (`#e61e49`), and more. But the marketing surface itself is remarkably restrained — near-black (`#191c1f`) and pure white (`#ffffff`) dominate, with the colorful semantic tokens reserved for the product interface, not the marketing page.
+1. **El dato manda.** Cada pantalla tiene un dato o una acción principal. Lo demás va por debajo en tamaño y contraste.
+2. **Una cosa, una vez.** Un dato no se repite en la misma pantalla con otro formato o en otra tarjeta.
+3. **Un solo nivel de tarjeta.** Nunca una tarjeta dentro de otra. Dentro de una tarjeta se separa con espacio o con un separador fino.
+4. **Primero lo de iOS.** Lista agrupada, barra de navegación, hojas y botones nativos. Liquid Glass lo pone el sistema en barras y controles; el contenido no imita cristal.
+5. **Si un texto no cambia lo que hace la persona, se borra.**
 
-What distinguishes Revolut is its pill-everything button system. Every button uses 9999px radius — primary dark (`#191c1f`), secondary light (`#f4f4f4`), outlined (`transparent + 2px solid`), and ghost on dark (`rgba(244,244,244,0.1) + 2px solid`). The padding is generous (14px 32px–34px), creating large, confident touch targets. Combined with Inter for body text at various weights and positive letter-spacing (0.16px–0.24px), the result is a design that feels both premium and accessible — banking for the modern era.
+## 2. Contenedores
 
-**Key Characteristics:**
-- Aeonik Pro display at 136px weight 500 — billboard-scale fintech headlines
-- Near-black (`#191c1f`) + white binary with comprehensive `--rui-*` semantic tokens
-- Universal pill buttons (9999px radius) with generous padding (14px 32px)
-- Inter for body text with positive letter-spacing (0.16px–0.24px)
-- Rich semantic color system: blue, teal, pink, yellow, green, brown, danger, warning
-- Zero shadows detected — depth through color contrast only
-- Tight display line-heights (1.00) with relaxed body (1.50–1.56)
+| Caso | Qué usar |
+|---|---|
+| Formulario o ajustes | `Form`/`List` + `.financeFormContainer()` y cada `Section` con `.financeGlassFormSection()`. Un grupo es una sola tarjeta con separadores |
+| Pantalla de lectura con scroll | `ScrollView` + `FinanceBlock("Título") { … }` y `.financeGlassPageBackground()` |
+| Lista larga de datos | `List` + `.financeGlassListContainer()`, filas sin caja |
+| Tarjeta suelta | `.financeGlassCard()`: superficie lisa, radio 20, sin borde, sombra ni degradado |
 
-## 2. Color Palette & Roles
+- Mismo fondo en todas las pantallas y hojas: `financeGlassPageBackground()` (los contenedores de lista ya lo ponen).
+- Márgenes laterales 16. Entre bloques 24. Dentro de un bloque 12.
+- Radios: 20 tarjeta, 12 control o icono. No añadir otros.
+- Los mosaicos de métricas (rejillas de cajitas) no se usan: van en filas «etiqueta … valor». **Única excepción:** la rentabilidad de inversiones (`InvestmentPerformanceGrid`), con ganancia en verde y pérdida en rojo. Actualizar una inversión va en la barra flotante `InvestmentUpdateBar`.
 
-### Primary
-- **Revolut Dark** (`#191c1f`): Primary dark surface, button background, near-black text
-- **Pure White** (`#ffffff`): `--rui-color-action-label`, primary light surface
-- **Light Surface** (`#f4f4f4`): Secondary button background, subtle surface
+## 3. Texto
 
-### Brand / Interactive
-- **Revolut Blue** (`#494fdf`): `--rui-color-blue`, primary brand blue
-- **Action Blue** (`#4f55f1`): `--rui-color-action-photo-header-text`, header accent
-- **Blue Text** (`#376cd5`): `--website-color-blue-text`, link blue
+- Fuentes del sistema por estilo (`.body`, `.subheadline`, `.title2`…) para que sigan el tamaño de letra del iPhone. `system(size:)` solo para el importe principal de una pantalla.
+- Títulos de sección: frase normal, sin mayúsculas sostenidas, sin icono y sin subtítulo. `FinanceGlassSectionHeader(title:)`.
+- Solo hay pie de sección si explica una consecuencia que no se ve («La deuda no bajará al pagar»).
+- Preguntas y palabras de la calle antes que jerga: «Te queda por pagar», no «Pendiente de amortizar». Si hace falta el término del banco (TIN), se explica al lado.
+- Plurales correctos («1 pendiente», «2 pendientes»). Los ceros que no aportan no se muestran.
+- Meses y días en minúscula dentro de una frase. Al empezar un título, `sentenceCased`, nunca `.capitalized` («Noviembre de 2026»).
+- Siempre «transferencia» para mover dinero entre cuentas propias.
 
-### Semantic
-- **Danger Red** (`#e23b4a`): `--rui-color-danger`, error/destructive
-- **Deep Pink** (`#e61e49`): `--rui-color-deep-pink`, critical accent
-- **Warning Orange** (`#ec7e00`): `--rui-color-warning`, warning states
-- **Yellow** (`#b09000`): `--rui-color-yellow`, attention
-- **Teal** (`#00a87e`): `--rui-color-teal`, success/positive
-- **Light Green** (`#428619`): `--rui-color-light-green`, secondary success
-- **Green Text** (`#006400`): `--website-color-green-text`, green text
-- **Light Blue** (`#007bc2`): `--rui-color-light-blue`, informational
-- **Brown** (`#936d62`): `--rui-color-brown`, warm neutral accent
-- **Red Text** (`#8b0000`): `--website-color-red-text`, dark red text
+## 4. Números
 
-### Neutral Scale
-- **Mid Slate** (`#505a63`): Secondary text
-- **Cool Gray** (`#8d969e`): Muted text, tertiary
-- **Gray Tone** (`#c9c9cd`): `--rui-color-grey-tone-20`, borders/dividers
+- Importes con `asCurrency` / `masked` y `.monospacedDigit()` en columnas. Un importe nunca se parte en dos líneas: `.lineLimit(1)` y `minimumScaleFactor`.
+- Porcentajes con `FinancePercent`: «17,23 %», redondeado y con el valor real (un presupuesto al 185 % pone 185 %). Los repartos usan `FinancePercent.wholeShares`, que suma 100.
+- La diferencia entre dos porcentajes se da en puntos («−24 puntos»).
 
-## 3. Typography Rules
+## 5. Color
 
-### Font Families
-- **Display**: `Aeonik Pro` — geometric grotesque, no detected fallbacks
-- **Body / UI**: `Inter` — standard system sans
-- **Fallback**: `Arial` for specific button contexts
+- Un acento (`financeAccent`) para lo que se puede pulsar.
+- **Gasto: color de texto normal. Ingreso: verde. Transferencia: secundario.** El signo distingue, no el rojo.
+- Rojo: solo error, borrar, presupuesto superado, saldo negativo o pérdida de una inversión. Naranja: aviso que pide atención.
+- El color de una categoría o banco se usa solo en su icono y en gráficos.
+- Presupuesto: lleva siempre su gráfica del mes (este mes, media de otros meses y tope). No se sustituye por una barra.
+- Los interruptores usan el color del sistema. Nunca rojo.
 
-### Hierarchy
+## 6. Formularios
 
-| Role | Font | Size | Weight | Line Height | Letter Spacing | Notes |
-|------|------|------|--------|-------------|----------------|-------|
-| Display Mega | Aeonik Pro | 136px (8.50rem) | 500 | 1.00 (tight) | -2.72px | Stadium-scale hero |
-| Display Hero | Aeonik Pro | 80px (5.00rem) | 500 | 1.00 (tight) | -0.8px | Primary hero |
-| Section Heading | Aeonik Pro | 48px (3.00rem) | 500 | 1.21 (tight) | -0.48px | Feature sections |
-| Sub-heading | Aeonik Pro | 40px (2.50rem) | 500 | 1.20 (tight) | -0.4px | Sub-sections |
-| Card Title | Aeonik Pro | 32px (2.00rem) | 500 | 1.19 (tight) | -0.32px | Card headings |
-| Feature Title | Aeonik Pro | 24px (1.50rem) | 400 | 1.33 | normal | Light headings |
-| Nav / UI | Aeonik Pro | 20px (1.25rem) | 500 | 1.40 | normal | Navigation, buttons |
-| Body Large | Inter | 18px (1.13rem) | 400 | 1.56 | -0.09px | Introductions |
-| Body | Inter | 16px (1.00rem) | 400 | 1.50 | 0.24px | Standard reading |
-| Body Semibold | Inter | 16px (1.00rem) | 600 | 1.50 | 0.16px | Emphasized body |
-| Body Bold Link | Inter | 16px (1.00rem) | 700 | 1.50 | 0.24px | Bold links |
+1. Orden: lo que la persona sabe de memoria, luego lo que tiene que mirar, luego lo opcional.
+2. Tres o cuatro grupos como máximo, con títulos que digan qué se pregunta.
+3. Lo opcional va plegado («Añadir más datos») o en filas al final, vacío.
+4. Nada importante se rellena por su cuenta. Si falta la categoría, se ve «Elegir»; no se pone la primera de la lista.
+5. Lo calculable se calcula y se enseña en una frase para comprobar.
+6. Cada campo se reconoce como campo: etiqueta a la izquierda, valor a la derecha; lo que abre otra vista lleva `chevron`.
+7. Los errores se explican con lo que hay que hacer.
 
-### Principles
-- **Weight 500 as display default**: Aeonik Pro uses medium (500) for ALL headings — no bold. This creates authority through size and tracking, not weight.
-- **Billboard tracking**: -2.72px at 136px is extremely compressed — text designed to be read at a glance, like airport signage.
-- **Positive tracking on body**: Inter uses +0.16px to +0.24px, creating airy, well-spaced reading text that contrasts with the compressed headings.
+### Selectores: no usar `Menu` ni `Picker` desplegable con datos
 
-## 4. Component Stylings
+El `Menu` nativo deja la etiqueta desincronizada al hacer scroll después de elegir (fallo de UIKit/SwiftUI ya sufrido en Nuevo movimiento). Por eso **tipo de movimiento, cuenta y categoría abren su propia vista**:
 
-### Buttons
+- Fila: `FinanceSelectionRow`.
+- Vistas: `MovementTypePickerSheet`, `MovementAccountPickerSheet`, `MovementCategoryPickerSheet`.
+- Otras listas cortas en formularios: `Picker` con `.pickerStyle(.navigationLink)`.
+- `.segmented` es válido para 2–4 opciones fijas y cortas.
 
-**Primary Dark Pill**
-- Background: `#191c1f`
-- Text: `#ffffff`
-- Padding: 14px 32px
-- Radius: 9999px (full pill)
-- Hover: opacity 0.85
-- Focus: `0 0 0 0.125rem` ring
+## 7. Barra y hojas
 
-**Secondary Light Pill**
-- Background: `#f4f4f4`
-- Text: `#000000`
-- Padding: 14px 34px
-- Radius: 9999px
-- Hover: opacity 0.85
+- Toda hoja tiene salida visible arriba a la izquierda.
+- Consulta: `FinanceCloseButton`. Formulario: `FinanceCancelButton` y `FinanceConfirmButton`. El sistema pone ✕ y ✓.
+- En una vista de selección, tocar elige y cierra; no hay que confirmar después.
+- Hoja que solo pide un importe → se abre con el teclado puesto.
+- `confirmationDialog` va en el botón que lo abre, no en la pantalla: iOS dibuja el globo donde está puesto.
+- Títulos de hoja cortos que no se corten.
+- Buscador siempre visible → título `.inline`. Con título grande, iOS lo coloca bajo los botones al abrir la pestaña.
+- Lista agrupada: iOS recorta las esquinas de cada fila aunque su fondo sea transparente. Texto sin tarjeta → en la cabecera de la sección, o con 16 pt de margen lateral.
+- Una acción principal por pantalla. Borrar va al final, separado del resto.
 
-**Outlined Pill**
-- Background: transparent
-- Text: `#191c1f`
-- Border: `2px solid #191c1f`
-- Padding: 14px 32px
-- Radius: 9999px
+## 8. Listas de movimientos
 
-**Ghost on Dark**
-- Background: `rgba(244, 244, 244, 0.1)`
-- Text: `#f4f4f4`
-- Border: `2px solid #f4f4f4`
-- Padding: 14px 32px
-- Radius: 9999px
+- Agrupadas por día.
+- Fila de dos líneas: icono de la **categoría**, concepto e importe; debajo, cuenta. Nada más salvo que cambie el significado (reembolso, pendiente).
 
-### Cards & Containers
-- Radius: 12px (small), 20px (cards)
-- No shadows — flat surfaces with color contrast
-- Dark and light section alternation
+## 9. Avisos
 
-### Navigation
-- Aeonik Pro 20px weight 500
-- Clean header, hamburger toggle at 12px radius
-- Pill CTAs right-aligned
+- `FinanceNoticeRow`: una fila con icono, frase completa y `chevron`. Dicen qué pasa y con qué («La cuenta Suscripciones se quedará sin saldo el 3 de enero»).
+- Varios avisos juntos comparten tarjeta.
 
-## 5. Layout Principles
+## 10. Accesibilidad
 
-### Spacing System
-- Base unit: 8px
-- Scale: 4px, 6px, 8px, 14px, 16px, 20px, 24px, 32px, 40px, 48px, 80px, 88px, 120px
-- Large section spacing: 80px–120px
+- Zonas táctiles de 44 pt. Iconos con etiqueta o marcados como decorativos.
+- El color nunca es la única señal.
+- Comprobar claro, oscuro, letra grande y saldos ocultos.
 
-### Border Radius Scale
-- Standard (12px): Navigation, small buttons
-- Card (20px): Feature cards
-- Pill (9999px): All buttons
+## 11. No hacer
 
-## 6. Depth & Elevation
-
-| Level | Treatment | Use |
-|-------|-----------|-----|
-| Flat (Level 0) | No shadow | Everything — Revolut uses zero shadows |
-| Focus | `0 0 0 0.125rem` ring | Accessibility focus |
-
-**Shadow Philosophy**: Revolut uses ZERO shadows. Depth comes entirely from the dark/light section contrast and the generous whitespace between elements.
-
-## 7. Do's and Don'ts
-
-### Do
-- Use Aeonik Pro weight 500 for all display headings
-- Apply 9999px radius to all buttons — pill shape is universal
-- Use generous button padding (14px 32px)
-- Keep the palette to near-black + white for marketing surfaces
-- Apply positive letter-spacing on Inter body text
-
-### Don't
-- Don't use shadows — Revolut is flat by design
-- Don't use bold (700) for Aeonik Pro headings — 500 is the weight
-- Don't use small buttons — the generous padding is intentional
-- Don't apply semantic colors to marketing surfaces — they're for the product
-
-## 8. Responsive Behavior
-
-### Breakpoints
-| Name | Width | Key Changes |
-|------|-------|-------------|
-| Mobile Small | <400px | Compact, single column |
-| Mobile | 400–720px | Standard mobile |
-| Tablet | 720–1024px | 2-column layouts |
-| Desktop | 1024–1280px | Standard desktop |
-| Large | 1280–1920px | Full layout |
-
-## 9. Agent Prompt Guide
-
-### Quick Color Reference
-- Dark: Revolut Dark (`#191c1f`)
-- Light: White (`#ffffff`)
-- Surface: Light (`#f4f4f4`)
-- Blue: Revolut Blue (`#494fdf`)
-- Danger: Red (`#e23b4a`)
-- Success: Teal (`#00a87e`)
-
-### Example Component Prompts
-- "Create a hero: white background. Headline at 136px Aeonik Pro weight 500, line-height 1.00, letter-spacing -2.72px, #191c1f text. Dark pill CTA (#191c1f, 9999px, 14px 32px). Outlined pill secondary (transparent, 2px solid #191c1f)."
-- "Build a pill button: #191c1f background, white text, 9999px radius, 14px 32px padding, 20px Aeonik Pro weight 500. Hover: opacity 0.85."
-
-### Iteration Guide
-1. Aeonik Pro 500 for headings — never bold
-2. All buttons are pills (9999px) with generous padding
-3. Zero shadows — flat is the Revolut identity
-4. Near-black + white for marketing, semantic colors for product
+- Tarjetas con degradado, manchas de color, halos o sombras decorativas.
+- `sparkles`, insignias «NUEVO» duplicadas, frases de ánimo genéricas.
+- Subtítulos que repiten el título, manuales de gestos o textos que explican la interfaz.
+- Barras flotantes sobre el contenido.

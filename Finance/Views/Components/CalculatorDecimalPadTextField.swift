@@ -18,6 +18,7 @@ struct CalculatorDecimalPadTextField: UIViewRepresentable {
     var tintColor: UIColor
     var isFocused: Bool
     var locksCaretAtEnd: Bool
+    var focusesOnAppear = false
     var onDone: () -> Void
     var onKeepFocus: () -> Void
     var onEditingEnded: () -> Void
@@ -37,6 +38,7 @@ struct CalculatorDecimalPadTextField: UIViewRepresentable {
         textField.textAlignment = textAlignment
         textField.placeholder = placeholder
         textField.locksCaretAtEnd = locksCaretAtEnd
+        textField.focusesOnAppear = focusesOnAppear
         textField.onDeleteBackwardWhenEmpty = { [coordinator = context.coordinator] in
             coordinator.handleEmptyBackspace()
         }
@@ -222,6 +224,17 @@ struct CalculatorDecimalPadTextField: UIViewRepresentable {
 private final class CalculatorAmountTextField: UITextField {
     var locksCaretAtEnd = false
     var onDeleteBackwardWhenEmpty: (() -> Void)?
+    var focusesOnAppear = false
+
+    /// Equivale a tocar el campo una sola vez, al aparecer.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard focusesOnAppear, window != nil else { return }
+        focusesOnAppear = false
+        DispatchQueue.main.async { [weak self] in
+            self?.becomeFirstResponder()
+        }
+    }
 
     override func deleteBackward() {
         if text?.isEmpty ?? true {

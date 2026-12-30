@@ -8,214 +8,108 @@
 import SwiftUI
 import SwiftData
 
-private enum BankManagementRoute: Hashable {
-    case bank(UUID)
-}
-
 /// Pantalla para gestionar bancos guardados: crear, editar y eliminar.
 struct BankManagementView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
-    @Query(sort: \Bank.name) private var banks: [Bank]
+    @Query(sort: [SortDescriptor(\Bank.name)]) private var banks: [Bank]
 
     @State private var editingBank: Bank?
+    @State private var bankPendingDeletion: Bank?
     @State private var showingCreateBank = false
-    @State private var navigationPath: [BankManagementRoute] = []
-    @State private var hasShownSwipeHint = false
-    @State private var hintedBankID: UUID?
-    @State private var swipeHintOffset: CGFloat = 0
 
     var body: some View {
-        NavigationStack(path: $navigationPath) {
-            Group {
-                if banks.isEmpty {
-                    FinanceCenteredEmptyState(
-                        "Sin bancos",
-                        systemImage: "building.columns",
-                        description: Text("Pulsa + para crear tu primer banco")
-                    )
-                } else {
-                    List {
-                        HStack(alignment: .center, spacing: 16) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Gestionar bancos")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.primary)
-
-                                Text("Toca un banco para ver sus cuentas. Deslízalo a la derecha para editarlo o a la izquierda para eliminarlo.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer(minLength: 0)
-
-                            Text("\(banks.count)")
-                                .font(.title2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .frame(minWidth: 48, minHeight: 48)
-                                .background(.primary.opacity(0.08), in: Circle())
-                                .accessibilityLabel("\(banks.count) \(banks.count == 1 ? "banco" : "bancos")")
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-                        .financeGlassClearListRow(insets: EdgeInsets(top: 12, leading: 16, bottom: 16, trailing: 16))
-
-                        FinanceGlassSectionHeader(title: "Tus bancos", systemImage: "building.2")
-                            .financeGlassClearListRow(insets: EdgeInsets(top: 0, leading: 20, bottom: 10, trailing: 20))
-
+        Group {
+            if banks.isEmpty {
+                FinanceCenteredEmptyState(
+                    "Sin bancos",
+                    systemImage: "building.columns",
+                    description: Text("Pulsa + para crear tu primer banco")
+                )
+            } else {
+                List {
+                    Section {
                         ForEach(banks, id: \.id) { bank in
                             bankRow(bank)
                         }
                     }
-                    .financeGlassListContainer()
-                    .task {
-                        await showSwipeHintIfNeeded()
-                    }
+                    .financeGlassFormSection()
+                }
+                .financeFormContainer()
+            }
+        }
+        .navigationTitle("Bancos")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Crear banco", systemImage: "plus") {
+                    showingCreateBank = true
                 }
             }
-            .navigationTitle("Bancos")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") {
-                        dismiss()
-                    }
-                }
-
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showingCreateBank = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Crear banco")
-                }
-            }
-            .sheet(item: $editingBank) { (bank: Bank) in
-                BankEditorSheet(bank: bank)
-            }
-            .sheet(isPresented: $showingCreateBank) {
-                BankEditorSheet()
-            }
-            .navigationDestination(for: BankManagementRoute.self) { route in
-                switch route {
-                case .bank(let bankID):
-                    if let bank = banks.first(where: { $0.id == bankID }) {
-                        BankDetailView(bank: bank)
-                    } else {
-                        FinanceCenteredEmptyState(
-                            "Banco no disponible",
-                            systemImage: "building.columns",
-                            description: Text("Este banco ya no está disponible")
-                        )
-                    }
-                }
-            }
+        }
+        .sheet(item: $editingBank) { (bank: Bank) in
+            BankEditorSheet(bank: bank)
+        }
+        .sheet(isPresented: $showingCreateBank) {
+            BankEditorSheet()
         }
     }
 
     private func bankRow(_ bank: Bank) -> some View {
-        Button {
-            navigationPath.append(.bank(bank.id))
+        NavigationLink {
+            BankDetailView(bank: bank)
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: bank.iconName)
-                    .font(.title3)
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .background(bank.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            HStack(spacing: 12) {
+                BankIconView(systemName: bank.iconName, color: bank.color)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(bank.name)
-                        .font(.body)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.primary)
-
                     Text(accountCountText(for: bank))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
             }
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .padding(.leading, 16)
-            .padding(.trailing, 16)
-            .padding(.vertical, 10)
-            .background { bankRowBackground(bank) }
-            .overlay(alignment: .bottom) {
-                if bank.id != banks.last?.id {
-                    Rectangle()
-                        .fill(.primary.opacity(0.08))
-                        .frame(height: 1)
-                        .padding(.leading, 72)
-                        .padding(.trailing, 16)
-                        .accessibilityHidden(true)
-                }
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Ver cuentas de \(bank.name), \(accountCountText(for: bank))")
-        .accessibilityHint("Acciones disponibles: Editar y Eliminar.")
-        .offset(x: bank.id == hintedBankID ? swipeHintOffset : 0)
-        .financeGlassClearListRow(insets: EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button {
-                editingBank = bank
-            } label: {
-                Label("Editar", systemImage: "pencil")
-            }
-            .tint(.financeAccent)
+            editButton(bank)
+                .tint(.financeAccent)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
+            deleteButton(bank)
+        }
+        .contextMenu {
+            editButton(bank)
+            deleteButton(bank)
+        }
+        .confirmationDialog(
+            "¿Eliminar «\(bank.name)»?",
+            isPresented: Binding(
+                get: { bankPendingDeletion?.id == bank.id },
+                set: { if !$0 { bankPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar", role: .destructive) {
                 deleteBank(bank)
-            } label: {
-                Label("Eliminar", systemImage: "trash")
             }
-            .tint(.red)
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text(deletionMessage(for: bank))
         }
     }
 
-    private func bankRowBackground(_ bank: Bank) -> some View {
-        UnevenRoundedRectangle(
-            topLeadingRadius: bank.id == banks.first?.id ? FinanceGlassTokens.Radius.card : 0,
-            bottomLeadingRadius: bank.id == banks.last?.id ? FinanceGlassTokens.Radius.card : 0,
-            bottomTrailingRadius: bank.id == banks.last?.id ? FinanceGlassTokens.Radius.card : 0,
-            topTrailingRadius: bank.id == banks.first?.id ? FinanceGlassTokens.Radius.card : 0,
-            style: .continuous
-        )
-        .fill(.thinMaterial)
+    private func editButton(_ bank: Bank) -> some View {
+        Button("Editar", systemImage: "pencil") {
+            editingBank = bank
+        }
     }
 
-    @MainActor
-    private func showSwipeHintIfNeeded() async {
-        guard !hasShownSwipeHint, !accessibilityReduceMotion, let firstBank = banks.first else { return }
-        hasShownSwipeHint = true
-        hintedBankID = firstBank.id
-
-        do {
-            try await Task.sleep(for: .milliseconds(500))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = 22 }
-            try await Task.sleep(for: .milliseconds(560))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = 0 }
-            try await Task.sleep(for: .milliseconds(520))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = -22 }
-            try await Task.sleep(for: .milliseconds(560))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = 0 }
-        } catch {
-            swipeHintOffset = 0
+    private func deleteButton(_ bank: Bank) -> some View {
+        // Sin rol destructivo: al deslizar, iOS quitaría la fila antes de confirmar.
+        Button("Eliminar", systemImage: "trash") {
+            bankPendingDeletion = bank
         }
+        .tint(.red)
     }
 
     private func accountCountText(for bank: Bank) -> String {
@@ -223,10 +117,32 @@ struct BankManagementView: View {
         return "\(count) \(count == 1 ? "cuenta" : "cuentas")"
     }
 
+    private func deletionMessage(for bank: Bank) -> String {
+        let count = (bank.accounts ?? []).count
+        guard count > 0 else { return "No tiene cuentas." }
+        return count == 1
+            ? "Su cuenta se conserva, pero se queda sin banco."
+            : "Sus \(count) cuentas se conservan, pero se quedan sin banco."
+    }
+
     private func deleteBank(_ bank: Bank) {
         withAnimation {
             modelContext.delete(bank)
         }
+    }
+}
+
+private struct BankIconView: View {
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .background(color, in: RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
     }
 }
 
@@ -250,64 +166,58 @@ private struct BankDetailView: View {
                     description: Text("Este banco todavía no tiene cuentas")
                 )
             } else {
-                List(accounts, id: \.id) { account in
-                    NavigationLink {
-                        AccountDetailView(account: account)
-                    } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            Image(systemName: account.accountType.icon)
-                                .font(.title3)
-                                .foregroundStyle(bank.color)
-                                .frame(width: 38, height: 38)
-                                .background(bank.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    Text(account.name)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-
-                                    if account.isArchived {
-                                        Text("Archivada")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(.secondary.opacity(0.12), in: Capsule())
-                                    }
-                                }
-
-                                Text(account.accountType.displayName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer(minLength: 8)
-
-                            Text(account.balance.masked(hideBalances, code: account.currency))
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
+                List {
+                    Section {
+                        ForEach(accounts, id: \.id) { account in
+                            accountRow(account)
                         }
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
                     }
-                    .listRowBackground(Color.clear)
+                    .financeGlassFormSection()
                 }
-                .financeGlassListContainer()
+                .financeFormContainer()
             }
         }
         .navigationTitle(bank.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
+                Button(
+                    hideBalances ? "Mostrar saldos" : "Ocultar saldos",
+                    systemImage: hideBalances ? "eye.slash" : "eye"
+                ) {
                     hideBalances.toggle()
-                } label: {
-                    Image(systemName: hideBalances ? "eye.slash" : "eye")
-                        .financeToolbarIconStyle()
                 }
-                .accessibilityLabel(hideBalances ? "Mostrar saldos" : "Ocultar saldos")
+            }
+        }
+    }
+
+    private func accountRow(_ account: BankAccount) -> some View {
+        NavigationLink {
+            AccountDetailView(account: account)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: account.accountType.icon)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.name)
+                    Text(account.isArchived
+                        ? "\(account.accountType.displayName) · Archivada"
+                        : account.accountType.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 8)
+
+                Text(account.balance.masked(hideBalances, code: account.currency))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
             }
         }
     }
@@ -318,7 +228,7 @@ struct BankEditorSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    @Query(sort: \Bank.name) private var banks: [Bank]
+    @Query(sort: [SortDescriptor(\Bank.name)]) private var banks: [Bank]
 
     var bank: Bank?
 
@@ -333,107 +243,72 @@ struct BankEditorSheet: View {
     @State private var validationMessage = ""
 
     private var isEditing: Bool { bank != nil }
+    private let columns = [GridItem(.adaptive(minimum: 46, maximum: 56), spacing: 8)]
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Nombre del banco", text: $bankName)
-                        .textInputAutocapitalization(.words)
-                        .autocorrectionDisabled()
-                } header: {
-                    FinanceGlassSectionHeader(title: "Nombre", systemImage: "textformat")
+                    HStack(spacing: 12) {
+                        BankIconView(systemName: selectedIcon.systemName, color: selectedColor.color)
+
+                        TextField("Nombre del banco", text: $bankName)
+                            .textInputAutocapitalization(.words)
+                            .autocorrectionDisabled()
+                    }
                 }
                 .financeGlassFormSection()
 
                 Section {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: 8) {
                         ForEach(BankIcon.allCases) { icon in
-                            Button {
+                            SettingsIconOption(
+                                systemName: icon.systemName,
+                                label: icon.accessibilityName,
+                                tint: selectedColor.color,
+                                isSelected: selectedIcon == icon
+                            ) {
                                 selectedIcon = icon
-                            } label: {
-                                Image(systemName: icon.systemName)
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .frame(width: 44, height: 44)
-                                    .foregroundStyle(selectedIcon == icon ? .white : .primary)
-                                    .background(selectedIcon == icon ? selectedColor.color : Color.clear)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .stroke(selectedIcon == icon ? Color.clear : Color.secondary.opacity(0.3), lineWidth: 1)
-                                    )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
-                    .padding(.vertical, 4)
                 } header: {
-                    FinanceGlassSectionHeader(title: "Icono", systemImage: "square.grid.3x3.fill")
+                    FinanceGlassSectionHeader(title: "Icono")
                 }
                 .financeGlassFormSection()
 
                 Section {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: 8) {
                         ForEach(BankColor.allCases) { color in
-                            Button {
+                            SettingsColorOption(
+                                color: color.color,
+                                label: color.displayName.lowercased(),
+                                isSelected: selectedColor == color
+                            ) {
                                 selectedColor = color
-                            } label: {
-                                Circle()
-                                    .fill(color.color)
-                                    .frame(width: 36, height: 36)
-                                    .overlay(
-                                        Circle().stroke(Color.white, lineWidth: selectedColor == color ? 3 : 0)
-                                    )
-                                    .overlay(
-                                        Circle().stroke(color.color, lineWidth: selectedColor == color ? 1 : 0)
-                                            .padding(-2)
-                                    )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
-                    .padding(.vertical, 4)
                 } header: {
-                    FinanceGlassSectionHeader(title: "Color", systemImage: "paintpalette.fill")
-                }
-                .financeGlassFormSection()
-
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: selectedIcon.systemName)
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(selectedColor.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                        Text(bankName.isEmpty ? "Nombre del banco" : bankName)
-                            .fontWeight(.medium)
-                    }
-                } header: {
-                    FinanceGlassSectionHeader(title: "Vista previa", systemImage: "eye.fill")
+                    FinanceGlassSectionHeader(title: "Color")
                 }
                 .financeGlassFormSection()
             }
-            .financeGlassListContainer()
+            .scrollDismissesKeyboard(.interactively)
+            .financeFormContainer()
             .navigationTitle(isEditing ? "Editar banco" : "Nuevo banco")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") {
-                        dismiss()
-                    }
+                    FinanceCancelButton { dismiss() }
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isEditing ? "Guardar" : "Crear") {
-                        saveBank()
-                    }
-                    .fontWeight(.semibold)
+                    FinanceConfirmButton(isEditing ? "Guardar banco" : "Crear banco") { saveBank() }
                 }
             }
             .onAppear(perform: loadData)
-            .alert("Error", isPresented: $showingValidationAlert) {
+            .alert("Revisa los datos", isPresented: $showingValidationAlert) {
                 Button("Aceptar", role: .cancel) {}
             } message: {
                 Text(validationMessage)
@@ -480,5 +355,28 @@ struct BankEditorSheet: View {
         }
 
         dismiss()
+    }
+}
+
+private extension BankIcon {
+    var accessibilityName: String {
+        switch self {
+        case .buildingColumns: return "banco"
+        case .building2: return "edificios"
+        case .buildingStorefront: return "edificio"
+        case .creditcard: return "tarjeta"
+        case .banknote: return "billetes"
+        case .iphone: return "teléfono"
+        case .chartLine: return "gráfico de líneas"
+        case .chartPie: return "gráfico circular"
+        case .dollarsign: return "dólar"
+        case .euroSign: return "euro"
+        case .wallet: return "cartera"
+        case .shieldCheck: return "escudo"
+        case .globe: return "mundo"
+        case .star: return "estrella"
+        case .leaf: return "hoja"
+        case .bolt: return "rayo"
+        }
     }
 }

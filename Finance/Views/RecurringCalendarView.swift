@@ -8,81 +8,30 @@
 import SwiftUI
 import SwiftData
 import Combine
-#if canImport(UIKit)
-import UIKit
-#endif
 
-private enum RecurringCalendarStatus: Equatable {
-    case confirmed
+/// De menos a más urgente: un día con varios pagos muestra el estado más alto.
+private enum RecurringCalendarStatus: Int, CaseIterable {
     case skipped
-    case overdue
-    case dueToday
+    case confirmed
     case pending
+    case overdue
 
     var title: String {
         switch self {
-        case .confirmed:
-            return "Confirmado"
-        case .skipped:
-            return "Omitido"
-        case .overdue:
-            return "Vencido"
-        case .dueToday:
-            return "Hoy"
-        case .pending:
-            return "Pendiente"
+        case .skipped: return "Omitido"
+        case .confirmed: return "Confirmado"
+        case .pending: return "Pendiente"
+        case .overdue: return "Vencido"
         }
     }
 
     var color: Color {
         switch self {
-        case .confirmed:
-            return .green
-        case .skipped:
-            return .secondary
-        case .overdue:
-            return .red
-        case .dueToday:
-            return .orange
-        case .pending:
-            return .blue
+        case .skipped: return .secondary
+        case .confirmed: return .green
+        case .pending: return .financeAccent
+        case .overdue: return .orange
         }
-    }
-
-#if canImport(UIKit)
-    var uiColor: UIColor {
-        switch self {
-        case .confirmed:
-            return .systemGreen
-        case .skipped:
-            return .systemGray
-        case .overdue:
-            return .systemRed
-        case .dueToday:
-            return .systemOrange
-        case .pending:
-            return .systemBlue
-        }
-    }
-#endif
-
-    var priority: Int {
-        switch self {
-        case .overdue:
-            return 4
-        case .dueToday:
-            return 3
-        case .pending:
-            return 2
-        case .confirmed:
-            return 1
-        case .skipped:
-            return 0
-        }
-    }
-
-    static func merge(_ lhs: RecurringCalendarStatus, _ rhs: RecurringCalendarStatus) -> RecurringCalendarStatus {
-        lhs.priority >= rhs.priority ? lhs : rhs
     }
 }
 
@@ -154,9 +103,7 @@ struct RecurringCalendarView: View {
     @Query(sort: \BankAccount.updatedAt, order: .reverse) private var accounts: [BankAccount]
 
     @State private var selectedDate: Date = Date()
-    @State private var visibleMonthDate: Date = Date()
-    @State private var calendarHeightMonthDate: Date = Date()
-    @State private var calendarHeightUpdateTask: DispatchWorkItem?
+    @State private var showingDateJump = false
     @State private var showingActionAlert = false
     @State private var actionAlertMessage = ""
     @State private var occurrenceToEditAmount: RecurringCalendarOccurrence?
@@ -176,101 +123,28 @@ struct RecurringCalendarView: View {
         RecurringMovementService.recurrenceCalendar
     }
 
+    /// El mes visible siempre es el del día elegido.
+    private var visibleMonth: Date { monthStart(for: selectedDate) }
+
     private var selectedDateOccurrences: [RecurringCalendarOccurrence] {
-        let dayStart = recurringCalendar.startOfDay(for: selectedDate)
-        let dayEnd = recurringCalendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
-        let interval = DateInterval(start: dayStart, end: dayEnd)
-        return occurrences(in: interval, includeConfirmed: true)
+        occurrences(in: days(1, from: selectedDate), includeConfirmed: true)
     }
 
-    private var visibleMonthWeekRows: Int {
-        let monthStartDate = monthStart(for: calendarHeightMonthDate)
-        guard let dayRange = recurringCalendar.range(of: .day, in: .month, for: monthStartDate) else {
-            return 6
-        }
-
-        let firstDayWeekday = recurringCalendar.component(.weekday, from: monthStartDate)
-        let leadingEmptyDays = (firstDayWeekday - recurringCalendar.firstWeekday + 7) % 7
-        let totalGridCells = leadingEmptyDays + dayRange.count
-        return min(6, max(4, Int(ceil(Double(totalGridCells) / 7.0))))
+    /// Pendientes de los 90 días siguientes al elegido, sin repetir los de ese día.
+    private var laterOccurrences: [RecurringCalendarOccurrence] {
+        let nextDay = days(1, from: selectedDate).end
+        return Array(occurrences(in: days(90, from: nextDay), includeConfirmed: false).prefix(12))
     }
 
-    private var calendarBlockHeight: CGFloat {
-        let baseHeight: CGFloat = 126
-        let weekRowHeight: CGFloat = 61
-        return baseHeight + (CGFloat(visibleMonthWeekRows) * weekRowHeight)
+    private var visibleMonthOccurrences: [RecurringCalendarOccurrence] {
+        let end = recurringCalendar.date(byAdding: .month, value: 1, to: visibleMonth) ?? visibleMonth
+        return occurrences(in: DateInterval(start: visibleMonth, end: end), includeConfirmed: true)
     }
 
-    private var selectedMonthInterval: DateInterval {
-        let monthStart = recurringCalendar.date(
-            from: recurringCalendar.dateComponents([.year, .month], from: visibleMonthDate)
-        ) ?? recurringCalendar.startOfDay(for: visibleMonthDate)
-        let monthEnd = recurringCalendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
-        return DateInterval(start: monthStart, end: monthEnd)
-    }
-
-    private var selectedMonthOccurrences: [RecurringCalendarOccurrence] {
-        occurrences(in: selectedMonthInterval, includeConfirmed: true)
-    }
-
-    private var selectedMonthRecurringExpenseTotal: Decimal {
-        selectedMonthOccurrences.reduce(Decimal(0)) { partialResult, occurrence in
-            guard occurrence.rule.type == .expense, !occurrence.isSkipped else { return partialResult }
-            return partialResult + occurrence.effectiveAmount
-        }
-    }
-
-    private var selectedMonthRecurringIncomeTotal: Decimal {
-        selectedMonthOccurrences.reduce(Decimal(0)) { partialResult, occurrence in
-            guard occurrence.rule.type == .income, !occurrence.isSkipped else { return partialResult }
-            return partialResult + occurrence.effectiveAmount
-        }
-    }
-
-    private var selectedMonthExpenseOccurrenceCount: Int {
-        selectedMonthOccurrences.reduce(into: 0) { partialResult, occurrence in
-            if occurrence.rule.type == .expense, !occurrence.isSkipped {
-                partialResult += 1
-            }
-        }
-    }
-
-    private var selectedDateHeaderTitle: String {
-        selectedDate.formatted(
-            .dateTime
-                .weekday(.wide)
-                .day()
-                .month(.wide)
-                .locale(Locale(identifier: "es_ES"))
-        ).capitalized
-    }
-
-    private var selectedDatePendingCount: Int {
-        selectedDateOccurrences.filter { !$0.isConfirmed && !$0.isSkipped }.count
-    }
-
-    private var selectedDateConfirmedCount: Int {
-        selectedDateOccurrences.filter(\.isConfirmed).count
-    }
-
-    private var selectedDateSkippedCount: Int {
-        selectedDateOccurrences.filter(\.isSkipped).count
-    }
-
-    private var nextUpcomingPreviewCount: Int {
-        min(upcomingOccurrences.count, 12)
-    }
-
-    private var shouldShowTodayShortcut: Bool {
-        !recurringCalendar.isDate(selectedDate, inSameDayAs: Date())
-    }
-
-    private var upcomingOccurrences: [RecurringCalendarOccurrence] {
-        let now = Date()
-        let dayStart = recurringCalendar.startOfDay(for: now)
-        let end = recurringCalendar.date(byAdding: .day, value: 90, to: dayStart) ?? dayStart
-        let interval = DateInterval(start: dayStart, end: end)
-        return occurrences(in: interval, includeConfirmed: false)
+    private func days(_ count: Int, from date: Date) -> DateInterval {
+        let start = recurringCalendar.startOfDay(for: date)
+        let end = recurringCalendar.date(byAdding: .day, value: count, to: start) ?? start
+        return DateInterval(start: start, end: end)
     }
 
     private var occurrenceDataRevision: RecurringOccurrenceDataRevision {
@@ -341,56 +215,23 @@ struct RecurringCalendarView: View {
         )
     }
 
-    private var decorationInterval: DateInterval {
-        let monthStart = recurringCalendar.date(
-            from: recurringCalendar.dateComponents([.year, .month], from: visibleMonthDate)
-        ) ?? recurringCalendar.startOfDay(for: visibleMonthDate)
-
-        let selectedWindowStart = recurringCalendar.date(byAdding: .month, value: -6, to: monthStart) ?? monthStart
-        let selectedWindowEnd = recurringCalendar.date(byAdding: .month, value: 18, to: monthStart) ?? monthStart
-
-        let activeRules = recurringMovements.filter { $0.isActive && $0.hasActiveAccounts }
-        let earliestRuleStart = activeRules
-            .map { recurringCalendar.startOfDay(for: $0.startDate) }
-            .min()
-
-        let defaultOpenEnded = recurringCalendar.date(byAdding: .year, value: 3, to: monthStart) ?? selectedWindowEnd
-        let latestRuleEnd = activeRules
-            .map { recurring in
-                recurring.endDate.map { recurringCalendar.startOfDay(for: $0) } ?? defaultOpenEnded
-            }
-            .max()
-
-        let start = min(selectedWindowStart, earliestRuleStart ?? selectedWindowStart)
-        let end = max(selectedWindowEnd, latestRuleEnd ?? selectedWindowEnd)
-        return DateInterval(start: start, end: end)
-    }
-
-    private var decoratedDates: [Date: RecurringCalendarStatus] {
-        let allOccurrences = occurrences(in: decorationInterval, includeConfirmed: true)
-
-        var map: [Date: RecurringCalendarStatus] = [:]
-
-        for occurrence in allOccurrences {
+    private func statusByDay(_ occurrences: [RecurringCalendarOccurrence]) -> [Date: RecurringCalendarStatus] {
+        occurrences.reduce(into: [:]) { result, occurrence in
             let day = recurringCalendar.startOfDay(for: occurrence.dueDate)
-            let occurrenceStatus = status(for: occurrence)
-
-            if let existing = map[day] {
-                map[day] = .merge(existing, occurrenceStatus)
-            } else {
-                map[day] = occurrenceStatus
-            }
+            let status = status(for: occurrence)
+            if let current = result[day], current.rawValue >= status.rawValue { return }
+            result[day] = status
         }
-
-        return map
     }
 
     private func showDay(_ date: Date) {
-        let day = recurringCalendar.startOfDay(for: date)
-        let month = monthStart(for: day)
-        selectedDate = day
-        visibleMonthDate = month
-        setCalendarHeightMonthDate(month)
+        selectedDate = recurringCalendar.startOfDay(for: date)
+    }
+
+    private func moveMonth(by value: Int) {
+        guard let month = recurringCalendar.date(byAdding: .month, value: value, to: visibleMonth) else { return }
+        let isCurrentMonth = recurringCalendar.isDate(month, equalTo: Date(), toGranularity: .month)
+        showDay(isCurrentMonth ? Date() : month)
     }
 
     private func monthStart(for date: Date) -> Date {
@@ -402,73 +243,25 @@ struct RecurringCalendarView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-#if canImport(UIKit)
-                    DecoratedRecurringCalendarView(
-                        selectedDate: $selectedDate,
-                        visibleMonthDate: $visibleMonthDate,
-                        decorations: decoratedDates,
-                        onUserMonthSettled: setCalendarHeightMonthDate
-                    )
-                    .frame(height: calendarBlockHeight)
-                    .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-#else
-                    DatePicker(
-                        "Fecha",
-                        selection: $selectedDate,
-                        displayedComponents: .date
-                    )
-                    .datePickerStyle(.graphical)
-#endif
-                }
-
-                Section {
-                    RecurringCalendarLegendCard()
-                    .financeGlassClearListRow()
-                }
-
-                Section {
-                    RecurringMonthlySummaryCard(
-                        monthDate: visibleMonthDate,
-                        expenseTotal: selectedMonthRecurringExpenseTotal,
-                        incomeTotal: selectedMonthRecurringIncomeTotal,
-                        occurrenceCount: selectedMonthExpenseOccurrenceCount,
-                        currencyCode: appCurrencyCode,
-                        hideBalances: hideBalances
-                    )
-                    .financeGlassClearListRow()
-                }
-
-                selectedDaySections
-                upcomingSections
+                calendarSection
+                selectedDaySection
+                laterSection
+                resolvedSection
             }
-            .financeGlassListContainer()
+            .financeFormContainer()
             .navigationTitle("Calendario")
             .onAppear {
                 invalidateOccurrenceCache()
                 refreshOccurrenceIndexIfNeeded()
                 if let navigationDate {
-                    selectedDate = recurringCalendar.startOfDay(for: navigationDate)
+                    showDay(navigationDate)
                     self.navigationDate = nil
                 }
-                let initialMonth = monthStart(for: selectedDate)
-                visibleMonthDate = initialMonth
-                setCalendarHeightMonthDate(initialMonth)
             }
             .onChange(of: navigationDate) { _, newValue in
                 guard let newValue else { return }
                 navigationDate = nil
                 showDay(newValue)
-            }
-            .onChange(of: selectedDate) { _, newValue in
-                let newMonthStart = monthStart(for: newValue)
-                if !recurringCalendar.isDate(newMonthStart, equalTo: visibleMonthDate, toGranularity: .month) {
-                    visibleMonthDate = newMonthStart
-                    scheduleCalendarHeightUpdate(for: newMonthStart)
-                }
             }
             .onChange(of: occurrenceDataRevision) { _, _ in
                 refreshOccurrenceIndexIfNeeded()
@@ -495,15 +288,6 @@ struct RecurringCalendarView: View {
                 externalModelChangeGeneration &+= 1
                 invalidateOccurrenceCache()
             }
-            .onChange(of: visibleMonthDate) { _, newValue in
-                if !recurringCalendar.isDate(selectedDate, equalTo: newValue, toGranularity: .month) {
-                    selectedDate = newValue
-                }
-            }
-            .onDisappear {
-                calendarHeightUpdateTask?.cancel()
-                calendarHeightUpdateTask = nil
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -515,33 +299,15 @@ struct RecurringCalendarView: View {
                     .accessibilityLabel(hideBalances ? "Mostrar saldos" : "Ocultar saldos")
                 }
 
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !pausedRecurringMovements.isEmpty {
-                        Button {
-                            showingPausedRecurringMovements = true
-                        } label: {
-                            Image(systemName: "pause.circle")
-                                .financeToolbarIconStyle()
-                        }
-                        .accessibilityLabel("Ver recurrentes pausados")
-                    }
-
-                    if !skippedRecurringOccurrences.isEmpty {
-                        Button {
-                            showingSkippedRecurringOccurrences = true
-                        } label: {
-                            Image(systemName: "arrow.uturn.backward.circle")
-                                .financeToolbarIconStyle()
-                        }
-                        .accessibilityLabel("Ver ocurrencias omitidas")
-                    }
-
-                    if shouldShowTodayShortcut {
-                        RecurringCalendarTodayButton {
-                            showDay(Date())
-                        }
+                if !recurringCalendar.isDateInToday(selectedDate) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Hoy") { showDay(Date()) }
+                            .accessibilityLabel("Ir a hoy")
                     }
                 }
+            }
+            .sheet(isPresented: $showingDateJump) {
+                RecurringCalendarDateJumpSheet(date: selectedDate, onSelect: showDay)
             }
             .sheet(item: $occurrenceToEditAmount) { occurrence in
                 amountEditor(for: occurrence)
@@ -611,62 +377,102 @@ struct RecurringCalendarView: View {
         }
     }
 
-    @ViewBuilder
-    private var selectedDaySections: some View {
-        RecurringCalendarSectionHeader(
-            title: "Cobros y pagos del día",
-            subtitle: selectedDateHeaderTitle,
-            trailingText: selectedDateOccurrences.isEmpty ? nil : "\(selectedDateOccurrences.count) previstos",
-            detailText: selectedDateOccurrences.isEmpty ? "" : selectedDateSummaryText
-        )
+    private var calendarSection: some View {
+        let occurrences = visibleMonthOccurrences
+        let expenses = occurrences.filter { $0.rule.type == .expense && !$0.isSkipped }
+        let incomes = occurrences.filter { $0.rule.type == .income && !$0.isSkipped }
 
-        Section {
-            if selectedDateOccurrences.isEmpty {
-                FinanceEmptyStateContent(
-                    "Sin movimientos para este día",
-                    systemImage: "calendar.badge.exclamationmark",
-                    description: Text("Cambia el día o vuelve a hoy para revisar otros cobros y pagos recurrentes.")
-                )
-                .financeGlassClearListRow()
-            } else {
-                ForEach(selectedDateOccurrences) { occurrence in
-                    interactiveOccurrenceRow(occurrence)
-                }
-            }
+        return Section {
+            RecurringMonthCalendar(
+                month: visibleMonth,
+                selectedDate: selectedDate,
+                statusByDay: statusByDay(occurrences),
+                calendar: recurringCalendar,
+                onSelect: showDay,
+                onMoveMonth: moveMonth,
+                onJump: { showingDateJump = true }
+            )
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+
+            RecurringMonthlySummaryCard(
+                expenseTotal: expenses.reduce(0) { $0 + $1.effectiveAmount },
+                incomeTotal: incomes.reduce(0) { $0 + $1.effectiveAmount },
+                expenseCount: expenses.count,
+                currencyCode: appCurrencyCode,
+                hideBalances: hideBalances
+            )
         }
+        .financeGlassFormSection()
+    }
+
+    private var selectedDaySection: some View {
+        let occurrences = selectedDateOccurrences
+
+        return Section {
+            if occurrences.isEmpty {
+                Text("Nada previsto este día")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(occurrences) { interactiveOccurrenceRow($0) }
+            }
+        } header: {
+            FinanceGlassSectionHeader(
+                title: selectedDate.formatted(
+                    .dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "es_ES"))
+                ).sentenceCased
+            )
+        }
+        .financeGlassFormSection()
+    }
+
+    private var laterSection: some View {
+        let occurrences = laterOccurrences
+
+        return Section {
+            if occurrences.isEmpty {
+                Text("Nada pendiente en los 90 días siguientes")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(occurrences) { interactiveOccurrenceRow($0, showsDate: true) }
+            }
+        } header: {
+            FinanceGlassSectionHeader(title: "Después")
+        }
+        .financeGlassFormSection()
     }
 
     @ViewBuilder
-    private var upcomingSections: some View {
-        RecurringCalendarSectionHeader(
-            title: "Próximos pagos recurrentes",
-            subtitle: "Agenda inmediata",
-            trailingText: upcomingOccurrences.isEmpty ? nil : "\(nextUpcomingPreviewCount) visibles",
-            detailText: upcomingOccurrences.isEmpty ? "" : "Mostrando los siguientes movimientos pendientes"
-        )
+    private var resolvedSection: some View {
+        let pausedCount = pausedRecurringMovements.count
+        let skippedCount = skippedRecurringOccurrences.count
 
-        Section {
-            if upcomingOccurrences.isEmpty {
-                FinanceEmptyStateContent(
-                    "Sin próximos vencimientos",
-                    systemImage: "checkmark.circle",
-                    description: Text("No hay pagos recurrentes pendientes en los próximos 90 días.")
-                )
-                .financeGlassClearListRow()
-            } else {
-                ForEach(Array(upcomingOccurrences.prefix(12))) { occurrence in
-                    interactiveOccurrenceRow(occurrence)
+        if pausedCount + skippedCount > 0 {
+            Section {
+                if pausedCount > 0 {
+                    FinanceSelectionRow("En pausa", value: "\(pausedCount)") {
+                        showingPausedRecurringMovements = true
+                    }
+                }
+                if skippedCount > 0 {
+                    FinanceSelectionRow("Omitidos", value: "\(skippedCount)") {
+                        showingSkippedRecurringOccurrences = true
+                    }
                 }
             }
+            .financeGlassFormSection()
         }
     }
 
-    private func interactiveOccurrenceRow(_ occurrence: RecurringCalendarOccurrence) -> some View {
+    private func interactiveOccurrenceRow(
+        _ occurrence: RecurringCalendarOccurrence,
+        showsDate: Bool = false
+    ) -> some View {
         InteractiveRecurringCalendarRow(
             occurrence: occurrence,
             currencyCode: appCurrencyCode,
             hideBalances: hideBalances,
             status: status(for: occurrence),
+            showsDate: showsDate,
             onConfirm: {
                 confirmOccurrenceImmediately(occurrence)
             },
@@ -747,13 +553,13 @@ struct RecurringCalendarView: View {
             for movement in index.movementsByRuleID[rule.id] ?? [] {
                 let scheduledDate = movement.recurringScheduledAt ?? movement.occurredAt
                 let normalizedDate = recurringCalendar.startOfDay(for: scheduledDate)
-                if interval.contains(normalizedDate) {
+                if normalizedDate >= interval.start, normalizedDate < interval.end {
                     dueDateSet.insert(normalizedDate)
                 }
             }
 
             for normalizedDate in index.skippedDatesByRuleID[rule.id] ?? [] {
-                if interval.contains(normalizedDate) {
+                if normalizedDate >= interval.start, normalizedDate < interval.end {
                     dueDateSet.insert(normalizedDate)
                 }
             }
@@ -798,15 +604,7 @@ struct RecurringCalendarView: View {
         let today = recurringCalendar.startOfDay(for: Date())
         let dueDate = recurringCalendar.startOfDay(for: occurrence.dueDate)
 
-        if dueDate < today {
-            return .overdue
-        }
-
-        if recurringCalendar.isDate(dueDate, inSameDayAs: today) {
-            return .dueToday
-        }
-
-        return .pending
+        return dueDate < today ? .overdue : .pending
     }
 
     private func confirmOccurrenceWithAmount(
@@ -935,365 +733,203 @@ struct RecurringCalendarView: View {
         }
     }
 
-    private func scheduleCalendarHeightUpdate(for monthDate: Date) {
-        let normalizedMonth = monthStart(for: monthDate)
-        calendarHeightUpdateTask?.cancel()
-
-        let task = DispatchWorkItem {
-            setCalendarHeightMonthDate(normalizedMonth)
-            calendarHeightUpdateTask = nil
-        }
-
-        calendarHeightUpdateTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: task)
-    }
-
     private func invalidateOccurrenceCache() {
         occurrenceIndexCache.revision = nil
         occurrenceIndexCache.occurrencesByInterval.removeAll(keepingCapacity: true)
     }
 
-    private func setCalendarHeightMonthDate(_ monthDate: Date) {
-        guard !recurringCalendar.isDate(monthDate, equalTo: calendarHeightMonthDate, toGranularity: .month) else {
-            return
-        }
-
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            calendarHeightMonthDate = monthDate
-        }
-    }
-
-    private var selectedDateSummaryText: String {
-        var parts = [
-            "\(selectedDatePendingCount) pendientes",
-            "\(selectedDateConfirmedCount) confirmados"
-        ]
-        if selectedDateSkippedCount > 0 {
-            parts.append("\(selectedDateSkippedCount) omitidos")
-        }
-        return parts.joined(separator: " · ")
-    }
 }
 
-private struct RecurringCalendarLegendCard: View {
-    @Environment(\.colorScheme) private var colorScheme
+/// Mes en una rejilla baja, con un punto por día según lo más urgente que tenga.
+private struct RecurringMonthCalendar: View {
+    let month: Date
+    let selectedDate: Date
+    let statusByDay: [Date: RecurringCalendarStatus]
+    let calendar: Calendar
+    let onSelect: (Date) -> Void
+    let onMoveMonth: (Int) -> Void
+    let onJump: () -> Void
 
-    var body: some View {
-        HStack(spacing: 0) {
-            legendItem(color: .red, title: "Vencido")
-            legendItem(color: .orange, title: "Hoy")
-            legendItem(color: .blue, title: "Pendiente")
-            legendItem(color: .green, title: "Confirmado")
+    private static let locale = Locale(identifier: "es_ES")
+
+    private var weekdays: [(id: Int, short: String)] {
+        let symbols = calendar.veryShortStandaloneWeekdaySymbols
+        return (0..<7).map { offset in
+            let index = (calendar.firstWeekday - 1 + offset) % 7
+            return (index, symbols[index])
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.row)
     }
 
-    private func legendItem(color: Color, title: String) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
+    /// Semanas completas del mes; `nil` en los huecos.
+    private var weeks: [[Date?]] {
+        let dayCount = calendar.range(of: .day, in: .month, for: month)?.count ?? 0
+        let leading = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
+        var cells: [Date?] = Array(repeating: nil, count: leading)
+        cells += (0..<dayCount).map { calendar.date(byAdding: .day, value: $0, to: month) }
+        cells += Array(repeating: nil, count: (7 - cells.count % 7) % 7)
+        return stride(from: 0, to: cells.count, by: 7).map { Array(cells[$0..<($0 + 7)]) }
+    }
 
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+    var body: some View {
+        VStack(spacing: 4) {
+            header
+
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(weekdays, id: \.id) { weekday in
+                        Text(weekday.short)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+
+                ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+                    HStack(spacing: 0) {
+                        ForEach(Array(week.enumerated()), id: \.offset) { _, day in
+                            if let day {
+                                dayCell(day)
+                            } else {
+                                Color.clear.frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                        }
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(monthSwipe)
+
+            legend
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            Text(month.formatted(.dateTime.month(.wide).year().locale(Self.locale)).sentenceCased)
+                .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .allowsTightening(true)
+                .padding(.leading, 8)
+                .accessibilityAddTraits(.isHeader)
+
+            headerButton("Ir a otra fecha", systemImage: "chevron.down", action: onJump)
+
+            Spacer(minLength: 0)
+
+            headerButton("Mes anterior", systemImage: "chevron.left") { onMoveMonth(-1) }
+            headerButton("Mes siguiente", systemImage: "chevron.right") { onMoveMonth(1) }
         }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .contentShape(Rectangle())
     }
-}
 
-private struct RecurringCalendarSectionHeader: View {
-    let title: String
-    let subtitle: String
-    let trailingText: String?
-    let detailText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.headline.weight(.bold))
-
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if let trailingText {
-                    Text(trailingText)
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor.opacity(0.12))
-                        .foregroundStyle(Color.accentColor)
-                        .clipShape(Capsule())
-                }
-            }
-
-            if !detailText.isEmpty {
-                Text(detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .textCase(nil)
-        .padding(.top, 6)
-        .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 4, trailing: 16))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct RecurringCalendarTodayButton: View {
-    let action: () -> Void
-
-    var body: some View {
+    private func headerButton(_ label: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text("Hoy")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(
-                    LinearGradient(
-                        colors: [Color.secondary.opacity(0.12), Color.secondary.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.75)
-                )
-                .contentShape(Capsule())
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.financeAccent)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Ir a hoy")
-    }
-}
-
-#if canImport(UIKit)
-private struct DecoratedRecurringCalendarView: UIViewRepresentable {
-    @Binding var selectedDate: Date
-    @Binding var visibleMonthDate: Date
-    let decorations: [Date: RecurringCalendarStatus]
-    let onUserMonthSettled: (Date) -> Void
-
-    func makeUIView(context: Context) -> UIView {
-        let containerView = UIView()
-        containerView.backgroundColor = .clear
-
-        let calendarView = UICalendarView()
-        calendarView.translatesAutoresizingMaskIntoConstraints = false
-        calendarView.locale = Locale(identifier: "es_ES")
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = Locale(identifier: "es_ES")
-        calendar.timeZone = .autoupdatingCurrent
-        calendarView.calendar = calendar
-        calendarView.delegate = context.coordinator
-
-        let selection = UICalendarSelectionSingleDate(delegate: context.coordinator)
-        calendarView.selectionBehavior = selection
-
-        containerView.addSubview(calendarView)
-        NSLayoutConstraint.activate([
-            calendarView.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 6),
-            calendarView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
-            calendarView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
-            calendarView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -6)
-        ])
-
-        context.coordinator.calendarView = calendarView
-        context.coordinator.calendar = calendarView.calendar
-        context.coordinator.updateDecorations(decorations)
-        context.coordinator.setVisibleMonth(visibleMonthDate, animated: false)
-        context.coordinator.selectDate(selectedDate, animated: false)
-
-        return containerView
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.parent = self
-        guard let calendarView = context.coordinator.calendarView else { return }
-        context.coordinator.calendar = calendarView.calendar
-        context.coordinator.updateDecorations(decorations)
-        context.coordinator.setVisibleMonth(visibleMonthDate, animated: false)
-        context.coordinator.selectDate(selectedDate, animated: false)
+    /// Toque en vez de botón: al deslizar para cambiar de mes no debe elegirse un día.
+    private func dayCell(_ day: Date) -> some View {
+        let isSelected = calendar.isDate(day, inSameDayAs: selectedDate)
+        let isToday = calendar.isDateInToday(day)
+        let status = statusByDay[calendar.startOfDay(for: day)]
+
+        return VStack(spacing: 2) {
+            Text("\(calendar.component(.day, from: day))")
+                .font(.callout.weight(isSelected || isToday ? .semibold : .regular))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundStyle(isSelected ? Color.white : (isToday ? Color.financeAccent : Color.primary))
+                .frame(width: 32, height: 32)
+                .background(isSelected ? Color.financeAccent : Color.clear, in: Circle())
+
+            Circle()
+                .fill(status?.color ?? .clear)
+                .frame(width: 5, height: 5)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect(day) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Self.locale)))
+        .accessibilityValue([isToday ? "Hoy" : nil, status?.title].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+    private var monthSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                let width = value.translation.width
+                guard abs(width) > 50, abs(width) > abs(value.translation.height) * 1.5 else { return }
+                onMoveMonth(width < 0 ? 1 : -1)
+            }
     }
 
-    final class Coordinator: NSObject, UICalendarViewDelegate, UICalendarSelectionSingleDateDelegate {
-        var parent: DecoratedRecurringCalendarView
-        weak var calendarView: UICalendarView?
-        var calendar: Calendar = Calendar(identifier: .gregorian)
-        var decorationMap: [DateComponents: RecurringCalendarStatus] = [:]
-        private var heightUpdateTask: DispatchWorkItem?
-
-        init(parent: DecoratedRecurringCalendarView) {
-            self.parent = parent
-        }
-
-        func updateDecorations(_ decorations: [Date: RecurringCalendarStatus]) {
-            var mapped: [DateComponents: RecurringCalendarStatus] = [:]
-
-            for (date, status) in decorations {
-                let components = normalizedDayComponents(from: date)
-                mapped[components] = status
-            }
-
-            guard mapped != decorationMap else {
-                return
-            }
-
-            let oldComponents = Set(decorationMap.keys)
-            let newComponents = Set(mapped.keys)
-            let componentsToReload = Array(oldComponents.union(newComponents))
-
-            decorationMap = mapped
-
-            calendarView?.reloadDecorations(forDateComponents: componentsToReload, animated: false)
-        }
-
-        func selectDate(_ date: Date, animated: Bool) {
-            guard let calendarView else { return }
-            guard let selection = calendarView.selectionBehavior as? UICalendarSelectionSingleDate else { return }
-
-            let target = normalizedDayComponents(from: date)
-
-            if let selected = selection.selectedDate,
-               selected.year == target.year,
-               selected.month == target.month,
-               selected.day == target.day {
-                return
-            }
-
-            selection.setSelected(target, animated: animated)
-        }
-
-        func setVisibleMonth(_ date: Date, animated: Bool) {
-            guard let calendarView else { return }
-
-            let target = calendar.dateComponents([.year, .month], from: date)
-            let current = calendarView.visibleDateComponents
-
-            guard current.year != target.year || current.month != target.month else {
-                return
-            }
-
-            calendarView.setVisibleDateComponents(target, animated: animated)
-        }
-
-        func dateSelection(_ selection: UICalendarSelectionSingleDate, didSelectDate dateComponents: DateComponents?) {
-            guard let dateComponents else { return }
-            guard let date = calendar.date(from: dateComponents) else { return }
-
-            let normalizedDate = calendar.startOfDay(for: date)
-            if parent.selectedDate != normalizedDate {
-                parent.selectedDate = normalizedDate
-            }
-
-            let selectedMonthStart = calendar.date(
-                from: calendar.dateComponents([.year, .month], from: normalizedDate)
-            ) ?? normalizedDate
-            if parent.visibleMonthDate != selectedMonthStart {
-                parent.visibleMonthDate = selectedMonthStart
-            }
-        }
-
-        func calendarView(_ calendarView: UICalendarView, didChangeVisibleDateComponentsFrom previousDateComponents: DateComponents) {
-            let visible = calendarView.visibleDateComponents
-            guard let year = visible.year, let month = visible.month else { return }
-            guard let visibleMonthStart = calendar.date(from: DateComponents(year: year, month: month, day: 1)) else { return }
-
-            let normalizedMonthStart = calendar.startOfDay(for: visibleMonthStart)
-            if parent.visibleMonthDate != normalizedMonthStart {
-                parent.visibleMonthDate = normalizedMonthStart
-            }
-            scheduleHeightUpdateWhenIdle()
-        }
-
-        private func scheduleHeightUpdateWhenIdle() {
-            heightUpdateTask?.cancel()
-
-            let task = DispatchWorkItem { [weak self] in
-                guard let self, let calendarView = self.calendarView else { return }
-                guard !self.isCalendarScrolling(in: calendarView) else {
-                    self.scheduleHeightUpdateWhenIdle()
-                    return
+    private var legend: some View {
+        HStack(spacing: 12) {
+            ForEach(RecurringCalendarStatus.allCases.reversed(), id: \.self) { status in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(status.color)
+                        .frame(width: 6, height: 6)
+                    Text(status.title)
                 }
-
-                let visible = calendarView.visibleDateComponents
-                guard let date = self.calendar.date(from: DateComponents(year: visible.year, month: visible.month, day: 1)) else { return }
-                self.heightUpdateTask = nil
-                self.parent.onUserMonthSettled(date)
             }
-
-            heightUpdateTask = task
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: task)
         }
-
-        private func isCalendarScrolling(in view: UIView) -> Bool {
-            if let scrollView = view as? UIScrollView,
-               (scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating) {
-                return true
-            }
-            return view.subviews.contains { isCalendarScrolling(in: $0) }
-        }
-
-        func calendarView(_ calendarView: UICalendarView, decorationFor dateComponents: DateComponents) -> UICalendarView.Decoration? {
-            let key = normalizedDayComponents(from: dateComponents)
-            guard let status = decorationMap[key] else { return nil }
-            return .default(color: status.uiColor, size: .small)
-        }
-
-        private func normalizedDayComponents(from date: Date) -> DateComponents {
-            let raw = calendar.dateComponents([.year, .month, .day], from: date)
-            return DateComponents(year: raw.year, month: raw.month, day: raw.day)
-        }
-
-        private func normalizedDayComponents(from components: DateComponents) -> DateComponents {
-            DateComponents(year: components.year, month: components.month, day: components.day)
-        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+        .frame(maxWidth: .infinity)
+        .accessibilityHidden(true)
     }
 }
-#else
-private struct DecoratedRecurringCalendarView: View {
-    @Binding var selectedDate: Date
-    let decorations: [Date: RecurringCalendarStatus]
+
+private struct RecurringCalendarDateJumpSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var date: Date
+    let onSelect: (Date) -> Void
 
     var body: some View {
-        DatePicker(
-            "Fecha",
-            selection: $selectedDate,
-            displayedComponents: .date
-        )
-        .datePickerStyle(.graphical)
+        NavigationStack {
+            DatePicker("Fecha", selection: $date, displayedComponents: .date)
+                .datePickerStyle(.wheel)
+                .labelsHidden()
+                .environment(\.locale, Locale(identifier: "es_ES"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .financeGlassPageBackground()
+                .navigationTitle("Ir a una fecha")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        FinanceCancelButton { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        FinanceConfirmButton("Ir a esta fecha") {
+                            onSelect(date)
+                            dismiss()
+                        }
+                    }
+                }
+        }
+        .presentationDetents([.height(340)])
     }
 }
-#endif
 
 private struct InteractiveRecurringCalendarRow: View {
     let occurrence: RecurringCalendarOccurrence
     let currencyCode: String
     let hideBalances: Bool
     let status: RecurringCalendarStatus
+    let showsDate: Bool
     let onConfirm: () -> Void
     let onManage: () -> Void
     let onEditAmount: () -> Void
@@ -1317,11 +953,15 @@ private struct InteractiveRecurringCalendarRow: View {
                 occurrence: occurrence,
                 currencyCode: currencyCode,
                 hideBalances: hideBalances,
-                status: status
+                status: status,
+                dateText: showsDate
+                    ? occurrence.dueDate.formatted(
+                        .dateTime.day().month(.abbreviated).locale(Locale(identifier: "es_ES"))
+                    )
+                    : nil
             )
         }
         .buttonStyle(.plain)
-        .financeGlassClearListRow(insets: EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
         .accessibilityHint(
             occurrence.isConfirmed
                 ? "Pulsa para editar el movimiento"
@@ -1346,6 +986,9 @@ private struct InteractiveRecurringCalendarRow: View {
                 }
                 Button(action: onConfirm) {
                     Label("Confirmar", systemImage: "checkmark.circle.fill")
+                }
+                Button(action: onManage) {
+                    Label("Gestionar", systemImage: "ellipsis.circle")
                 }
             }
         }
@@ -1385,8 +1028,11 @@ private struct PausedRecurringCalendarRow: View {
 
     private var amountText: String {
         switch recurring.type {
-        case .expense, .income:
-            return (recurring.amount * recurring.type.signMultiplier).masked(hideBalances, code: currencyCode)
+        case .expense:
+            return (-recurring.amount).masked(hideBalances, code: currencyCode)
+        case .income:
+            let amount = recurring.amount.masked(hideBalances, code: currencyCode)
+            return hideBalances ? amount : "+\(amount)"
         case .transfer:
             return recurring.amount.masked(hideBalances, code: currencyCode)
         }
@@ -1395,16 +1041,10 @@ private struct PausedRecurringCalendarRow: View {
     var body: some View {
         Button(action: onResumeRequest) {
             RecurringMovementRowContent(
-                type: recurring.type,
-                concept: recurring.concept,
-                detailLines: [recurring.accountsText],
+                rule: recurring,
                 amountText: amountText,
-                trailingPill: MovementTrailingPill(title: "Pausado", color: .orange),
-                dateText: recurring.startDate.asSpanishShortDate(),
-                style: .movementListCard
+                dateText: "Desde \(recurring.startDate.asSpanishShortDate())"
             )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1449,9 +1089,7 @@ private struct PausedRecurringMovementsSheet: View {
                             showingResumeConfirmation = true
                         }
                     )
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                    .financeGlassFormSection()
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button {
                             resumeRecurrence(recurring)
@@ -1462,13 +1100,12 @@ private struct PausedRecurringMovementsSheet: View {
                     }
                 }
             }
-            .financeGlassListContainer()
-            .navigationTitle("Recurrentes pausados")
+            .financeFormContainer()
+            .navigationTitle("En pausa")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") {
-                        dismiss()
-                    }
+                    FinanceCloseButton { dismiss() }
                 }
             }
             .confirmationDialog(
@@ -1522,10 +1159,9 @@ private struct SkippedRecurringCalendarRow: View {
                 occurrence: occurrence,
                 currencyCode: currencyCode,
                 hideBalances: hideBalances,
-                status: .skipped
+                status: nil,
+                dateText: occurrence.dueDate.asSpanishShortDate()
             )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityHint("Pulsa para solicitar confirmación de restauración")
@@ -1585,9 +1221,7 @@ private struct SkippedRecurringMovementsSheet: View {
                                 showingRestoreConfirmation = true
                             }
                         )
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                        .financeGlassFormSection()
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button {
                                 skippedOccurrenceToRestore = occurrence
@@ -1600,13 +1234,12 @@ private struct SkippedRecurringMovementsSheet: View {
                     }
                 }
             }
-            .financeGlassListContainer()
-            .navigationTitle("Ocurrencias omitidas")
+            .financeFormContainer()
+            .navigationTitle("Omitidos")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") {
-                        dismiss()
-                    }
+                    FinanceCloseButton { dismiss() }
                 }
             }
             .confirmationDialog(
@@ -1658,52 +1291,39 @@ private struct RecurringCalendarRow: View {
     let occurrence: RecurringCalendarOccurrence
     let currencyCode: String
     let hideBalances: Bool
-    let status: RecurringCalendarStatus
+    let status: RecurringCalendarStatus?
+    let dateText: String?
 
     private var amountText: String {
         switch occurrence.rule.type {
-        case .expense, .income:
-            return (occurrence.effectiveAmount * occurrence.rule.type.signMultiplier).masked(hideBalances, code: currencyCode)
+        case .expense:
+            return (-occurrence.effectiveAmount).masked(hideBalances, code: currencyCode)
+        case .income:
+            let amount = occurrence.effectiveAmount.masked(hideBalances, code: currencyCode)
+            return hideBalances ? amount : "+\(amount)"
         case .transfer:
             return occurrence.effectiveAmount.masked(hideBalances, code: currencyCode)
         }
     }
 
-    private var pillTitle: String {
+    /// Lo pendiente a mano es lo normal y no se señala.
+    private var visibleStatus: (title: String, color: Color)? {
+        guard let status else { return nil }
+        guard status == .pending else {
+            return (status.title, status.color)
+        }
         let isAutomatic = occurrence.rule.registersAutomatically(
             on: occurrence.dueDate, calendar: RecurringMovementService.recurrenceCalendar
         )
-        return status == .pending && isAutomatic ? "Automático" : status.title
+        return isAutomatic ? ("Automático", .secondary) : nil
     }
 
     var body: some View {
-        let badges: [MovementRowBadge] = {
-            guard let categoryName = occurrence.rule.category?.name,
-                  let categoryIconName = occurrence.rule.category?.iconName,
-                  let categoryColor = occurrence.rule.category?.color else {
-                return []
-            }
-
-            return [
-                MovementRowBadge(
-                    id: "category",
-                    name: categoryName,
-                    iconName: categoryIconName,
-                    color: categoryColor,
-                    iconRaw: occurrence.rule.category?.iconRaw
-                )
-            ]
-        }()
-
         RecurringMovementRowContent(
-            type: occurrence.rule.type,
-            concept: occurrence.rule.concept,
-            badges: badges,
-            detailLines: [occurrence.rule.accountsText],
+            rule: occurrence.rule,
             amountText: amountText,
-            trailingPill: MovementTrailingPill(title: pillTitle, color: status.color),
-            dateText: occurrence.dueDate.asSpanishShortDate(),
-            style: .movementListCard
+            status: visibleStatus,
+            dateText: dateText
         )
     }
 }

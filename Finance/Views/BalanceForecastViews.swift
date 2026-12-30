@@ -6,33 +6,17 @@
 import SwiftUI
 import SwiftData
 
-private extension Color {
-    static let forecastWarning = Color(red: 0.93, green: 0.49, blue: 0.00)
-}
-
 private enum BalanceForecastText {
     static let scope = "Solo cuenta los movimientos recurrentes. No incluye compras ni otros gastos del día a día."
 
-    static func timeLeft(until date: Date) -> String {
-        let calendar = Calendar.current
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: Date()), to: calendar.startOfDay(for: date)
-        ).day ?? 0
-        switch days {
-        case ...0: return "Hoy"
-        case 1: return "Mañana"
-        default: return "En \(days) días"
-        }
-    }
-
     static func shortfall(_ shortfall: BalanceForecast.Shortfall) -> String {
         Calendar.current.isDateInToday(shortfall.date)
-            ? "Sin saldo suficiente desde hoy"
-            : "Sin saldo suficiente el \(shortfall.date.asSpanishShortDate())"
+            ? "No llega a los pagos de hoy"
+            : "No llega a los pagos del \(shortfall.date.asSpanishShortDate())"
     }
 }
 
-/// Tarjeta de Inicio. Solo aparece si alguna cuenta no llega a sus pagos.
+/// Aviso de Inicio. Solo aparece si alguna cuenta no llega a sus pagos.
 struct BalanceShortfallBanner: View {
     @AppStorage(AppCurrency.storageKey) private var currencyCode = AppCurrency.fallbackCode
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
@@ -52,18 +36,15 @@ struct BalanceShortfallBanner: View {
             VStack(spacing: 0) {
                 if let first = short.first, let shortfall = first.shortfall {
                     let total = short.compactMap(\.shortfall?.amount).reduce(0, +)
-                    FinanceHomeActionBanner(
-                        title: short.count == 1
-                            ? "\(first.accountName) no llega a sus pagos"
-                            : "\(short.count) cuentas no llegan a sus pagos",
-                        value: "Faltan \(total.masked(hideBalances, code: currencyCode))",
-                        subtitle: short.count == 1
+                    FinanceNoticeRow(
+                        text: short.count == 1
+                            ? "Faltan \(total.masked(hideBalances, code: currencyCode)) en la cuenta «\(first.accountName)»"
+                            : "A \(short.count) cuentas les faltan \(total.masked(hideBalances, code: currencyCode))",
+                        detail: short.count == 1
                             ? BalanceForecastText.shortfall(shortfall)
-                            : "La primera, \(first.accountName): \(BalanceForecastText.shortfall(shortfall).lowercasedFirst)",
+                            : "La primera, «\(first.accountName)»: \(BalanceForecastText.shortfall(shortfall).lowercasedFirst)",
                         systemImage: "exclamationmark.triangle.fill",
-                        pillText: BalanceForecastText.timeLeft(until: shortfall.date),
-                        tint: .forecastWarning,
-                        showsChevron: true
+                        tint: .orange
                     ) {
                         showingDetail = true
                     }
@@ -72,12 +53,10 @@ struct BalanceShortfallBanner: View {
             .sheet(isPresented: $showingDetail) {
                 NavigationStack {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 24) {
                             ForEach(short) { forecast in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text(forecast.accountName)
-                                        .font(.headline)
-                                    BalanceForecastCard(
+                                FinanceBlock(forecast.accountName) {
+                                    BalanceForecastRows(
                                         forecast: forecast, currencyCode: currencyCode, hideBalances: hideBalances
                                     )
                                 }
@@ -87,14 +66,14 @@ struct BalanceShortfallBanner: View {
                                 .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(18)
+                        .padding(16)
                     }
                     .financeGlassPageBackground()
                     .navigationTitle("Próximos \(BalanceForecastService.horizonDays) días")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Cerrar") { showingDetail = false }
+                            FinanceCloseButton { showingDetail = false }
                         }
                     }
                 }
@@ -118,11 +97,9 @@ struct AccountBalanceForecastSection: View {
         ).first {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    FinanceGlassSectionHeader(
-                        title: "Próximos \(BalanceForecastService.horizonDays) días",
-                        systemImage: "calendar"
-                    )
-                    BalanceForecastCard(forecast: forecast, currencyCode: currencyCode, hideBalances: hideBalances)
+                    FinanceBlock("Próximos \(BalanceForecastService.horizonDays) días") {
+                        BalanceForecastRows(forecast: forecast, currencyCode: currencyCode, hideBalances: hideBalances)
+                    }
                     Text(BalanceForecastText.scope)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -133,13 +110,13 @@ struct AccountBalanceForecastSection: View {
     }
 }
 
-private struct BalanceForecastCard: View {
+private struct BalanceForecastRows: View {
     let forecast: BalanceForecast
     let currencyCode: String
     let hideBalances: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        Group {
             if let shortfall = forecast.shortfall {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
@@ -151,7 +128,7 @@ private struct BalanceForecastCard: View {
                     }
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.forecastWarning)
+                        .foregroundStyle(Color.orange)
                 }
                 .accessibilityElement(children: .combine)
                 Divider()
@@ -164,13 +141,6 @@ private struct BalanceForecastCard: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
     }
 
     private func row(_ entry: BalanceForecast.Entry) -> some View {
@@ -188,9 +158,9 @@ private struct BalanceForecastCard: View {
                 Text("\(entry.amount > 0 && !hideBalances ? "+" : "")\(entry.amount.masked(hideBalances, code: currencyCode))")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(entry.amount > 0 ? Color.green : Color.primary)
-                Text("Saldo: \(entry.balanceAfter.masked(hideBalances, code: currencyCode))")
+                Text("\(entry.balanceAfter < 0 ? "Faltan" : "Quedan") \(abs(entry.balanceAfter).masked(hideBalances, code: currencyCode))")
                     .font(.caption)
-                    .foregroundStyle(entry.balanceAfter < 0 ? Color.forecastWarning : Color.secondary)
+                    .foregroundStyle(entry.balanceAfter < 0 ? Color.orange : Color.secondary)
             }
             .monospacedDigit()
         }

@@ -40,71 +40,43 @@ struct RecurringOccurrenceAmountEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(concept)
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                } header: {
-                    FinanceGlassSectionHeader(title: "Concepto", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .financeGlassFormSection()
+                    LabeledContent("Importe") {
+                        HStack(spacing: 4) {
+                            AmountCalculatorInlineAmountField(
+                                displayAmount: $amountText,
+                                expression: $amountExpression,
+                                errorMessage: $errorMessage,
+                                placeholder: "0,00",
+                                font: .title3.weight(.bold),
+                                tint: .financeAccent,
+                                focus: $isAmountFocused,
+                                focusesOnAppear: true,
+                                onDone: { isAmountFocused = false }
+                            )
 
-                Section {
-                    LabeledContent("Programada") {
-                        Text(scheduledDate.asSpanishDateTime())
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(.secondary)
+                            CurrencySymbolLabel(code: currencyCode, companion: .inline)
+                        }
                     }
-                } header: {
-                    FinanceGlassSectionHeader(title: "Fecha", systemImage: "calendar")
-                }
-                .financeGlassFormSection()
 
-                Section {
-                    HStack {
-                        AmountCalculatorInlineAmountField(
-                            displayAmount: $amountText,
-                            expression: $amountExpression,
-                            errorMessage: $errorMessage,
-                            placeholder: "0,00",
-                            font: .title3.weight(.bold),
-                            tint: .financeAccent,
-                            focus: $isAmountFocused,
-                            onDone: { isAmountFocused = false }
-                        )
+                    FinanceValueRow("Fecha prevista", value: scheduledDate.asSpanishShortDate())
 
-                        CurrencySymbolLabel(code: currencyCode, companion: .inline)
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Importe de la ocurrencia")
+                    Toggle("Cambiar también los siguientes", isOn: $applyToFuture)
                 } header: {
-                    FinanceGlassSectionHeader(title: "Importe", systemImage: "eurosign.circle.fill")
+                    FinanceGlassSectionHeader(title: concept)
                 } footer: {
-                    Text("Puedes usar operaciones aritméticas para calcular el nuevo importe.")
-                }
-                .financeGlassFormSection()
-
-                Section {
-                    Picker("Aplicar cambio a", selection: $applyToFuture) {
-                        Text("Solo esta ocurrencia").tag(false)
-                        Text("Esta ocurrencia y futuras").tag(true)
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } header: {
-                    FinanceGlassSectionHeader(title: "Aplicar cambio a", systemImage: "repeat")
+                    Text("Al guardar, queda confirmado con este importe.")
                 }
                 .financeGlassFormSection()
             }
-            .financeGlassListContainer()
+            .financeFormContainer()
             .navigationTitle("Editar importe")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") { dismiss() }
+                    FinanceCancelButton { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Guardar") { save() }
-                        .fontWeight(.semibold)
+                    FinanceConfirmButton("Confirmar con este importe") { save() }
                 }
             }
             .onChange(of: amountText) { _, _ in errorMessage = nil }
@@ -133,7 +105,7 @@ struct RecurringOccurrenceAmountEditor: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription.isEmpty
-                ? "No se pudo actualizar la ocurrencia. Inténtalo de nuevo."
+                ? "No se pudo guardar el importe. Inténtalo de nuevo."
                 : error.localizedDescription
         }
     }

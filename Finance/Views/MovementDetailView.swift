@@ -16,18 +16,20 @@ private struct RelatedMovementSelection: Identifiable {
 struct MovementDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(HideBalances.storageKey) private var hideBalances = false
 
     @Query private var linkedReimbursementsQuery: [Movement]
-    @Query(sort: \MovementCategory.name) private var categories: [MovementCategory]
-    @Query(sort: \BankAccount.name) private var accounts: [BankAccount]
+    @Query(sort: [SortDescriptor(\BankAccount.name)]) private var accounts: [BankAccount]
 
     let movement: Movement
     let currencyCode: String
+    /// Se llama justo antes de cerrar: quien presenta la hoja borra cuando ya no se ve el movimiento.
+    let onDelete: (() -> Void)?
 
-    init(movement: Movement, currencyCode: String) {
+    init(movement: Movement, currencyCode: String, onDelete: (() -> Void)? = nil) {
         self.movement = movement
         self.currencyCode = currencyCode
+        self.onDelete = onDelete
 
         let movementID = movement.id
         _linkedReimbursementsQuery = Query(
@@ -43,13 +45,10 @@ struct MovementDetailView: View {
     @State private var showingEditSheet = false
     @State private var showingDuplicateSheet = false
     @State private var relatedMovementToView: RelatedMovementSelection?
-    @State private var hasAnimatedIn = false
     @State private var showingArchivedAccountAlert = false
-    @State private var categoryLabel = "Sin categoría"
-    @State private var categoryIconName = "tag"
-    @State private var categoryIconRaw: String?
-    @State private var categoryTint: Color = .secondary
-    @State private var isShowingCategoryPicker = false
+    @State private var showingCategoryPicker = false
+    @State private var showingNewCategory = false
+    @State private var showingDeleteConfirmation = false
 
     private var linkedReimbursements: [Movement] {
         guard movement.type == .expense else { return [] }
@@ -66,28 +65,14 @@ struct MovementDetailView: View {
         }
     }
 
-    private var displayAmount: Decimal {
-        movement.type == .transfer ? movement.amount : movement.signedAmount
+    private var amountText: String {
+        let amount = movement.type == .transfer ? movement.amount : movement.signedAmount
+        let text = money(amount)
+        return movement.type == .income && !hideBalances ? "+\(text)" : text
     }
 
-    private var amountColor: Color {
-        movement.type.color
-    }
-
-    private var movementIconName: String {
-        movement.category?.iconName ?? movement.type.icon
-    }
-
-    private var movementIconColor: Color {
-        movement.category?.color ?? movement.type.color
-    }
-
-    private var accountName: String {
-        movement.account?.name ?? "Cuenta eliminada"
-    }
-
-    private var accountBankName: String {
-        movement.account?.bankDisplayName ?? "Cuenta eliminada"
+    private var notes: String {
+        movement.notes.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var expectedReimbursement: Decimal {
@@ -104,10 +89,6 @@ struct MovementDetailView: View {
 
     private var reimbursementOverage: Decimal {
         movement.reimbursementOverageAmount(recoveredAmount: recoveredReimbursement)
-    }
-
-    private var isFullyRecovered: Bool {
-        expectedReimbursement > 0 && recoveredReimbursement >= expectedReimbursement
     }
 
     private var shouldShowReimbursementTracking: Bool {
@@ -141,18 +122,6 @@ struct MovementDetailView: View {
         }
     }
 
-    private var statusBadge: (title: String, color: Color) {
-        if movement.type == .expense, expectedReimbursement > 0 {
-            return isFullyRecovered
-                ? ("Reembolso completado", .green)
-                : ("Reembolso pendiente", .orange)
-        }
-        if movement.isReimbursementIncome {
-            return ("Reembolso recibido", .green)
-        }
-        return ("Registrado", .secondary)
-    }
-
     private var isExcludedFromMyExpenses: Binding<Bool> {
         Binding(
             get: { movement.type == .expense && movement.personalAmount == 0 },
@@ -164,72 +133,73 @@ struct MovementDetailView: View {
         )
     }
 
+    private var selectedCategory: Binding<MovementCategory?> {
+        Binding(
+            get: { movement.category },
+            set: { newCategory in
+                movement.category = newCategory
+                movement.updatedAt = Date()
+            }
+        )
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    heroCard
-                        .revolutReveal(index: 0, shown: hasAnimatedIn)
+            Form {
+                headerSection
+                detailsSection
 
-                    detailsCard
-                        .revolutReveal(index: 1, shown: hasAnimatedIn)
+                if shouldShowReimbursementTracking || !linkedReimbursements.isEmpty {
+                    reimbursementsSection
+                }
 
-                    if movement.type != .transfer {
-                        accountCard
-                            .revolutReveal(index: 2, shown: hasAnimatedIn)
-                    }
+                if movement.isReimbursementIncome {
+                    reimbursementSourceSection
+                }
 
-                    if movement.type == .transfer {
-                        transferCard
-                            .revolutReveal(index: 2, shown: hasAnimatedIn)
-                    }
-
-                    if movement.type == .expense {
-                        ownershipCard
-                            .revolutReveal(index: 3, shown: hasAnimatedIn)
-                    }
-
-                    if movement.isReimbursementIncome {
-                        reimbursementSourceCard
-                            .revolutReveal(index: 4, shown: hasAnimatedIn)
-                    }
-
-                    actionButton(
-                        title: "Duplicar movimiento",
-                        systemImage: "doc.on.doc",
-                        tint: .financeAccent
-                    ) {
+                Section {
+                    Button("Duplicar movimiento", systemImage: "doc.on.doc") {
                         showingDuplicateSheet = true
                     }
-                    .revolutReveal(index: 5, shown: hasAnimatedIn)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 20)
+                .financeGlassFormSection()
+
+                if onDelete != nil, !touchesArchivedAccount {
+                    Section {
+                        Button("Eliminar movimiento", role: .destructive) {
+                            showingDeleteConfirmation = true
+                        }
+                        .foregroundStyle(.red)
+                        .confirmationDialog(
+                            "¿Eliminar este movimiento?",
+                            isPresented: $showingDeleteConfirmation,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Eliminar", role: .destructive) {
+                                onDelete?()
+                                dismiss()
+                            }
+                            Button("Cancelar", role: .cancel) {}
+                        } message: {
+                            Text("Se ajustará el saldo de la cuenta. No se puede deshacer.")
+                        }
+                    }
+                    .financeGlassFormSection()
+                }
             }
-            .scrollIndicators(.hidden)
-            .financeGlassPageBackground()
+            .financeFormContainer()
+            .navigationTitle(movement.type.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Cerrar")
+                    FinanceCloseButton { dismiss() }
                 }
 
                 if !touchesArchivedAccount {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
+                        Button("Editar") {
                             showingEditSheet = true
-                        } label: {
-                            Image(systemName: "pencil")
-                                .financeToolbarIconStyle()
                         }
-                        .accessibilityLabel("Editar")
                     }
                 }
             }
@@ -247,6 +217,14 @@ struct MovementDetailView: View {
             .sheet(isPresented: $showingDuplicateSheet) {
                 AddMovementView(movementToDuplicate: movement)
             }
+            .sheet(isPresented: $showingCategoryPicker) {
+                MovementCategoryPickerSheet(selection: selectedCategory) {
+                    showingNewCategory = true
+                }
+            }
+            .sheet(isPresented: $showingNewCategory) {
+                CategoryEditorSheet(onSaved: { selectedCategory.wrappedValue = $0 })
+            }
             .sheet(item: $relatedMovementToView) { selection in
                 MovementDetailView(
                     movement: selection.movement,
@@ -258,205 +236,110 @@ struct MovementDetailView: View {
             } message: {
                 Text("Necesitas otra cuenta activa distinta para registrar el ingreso del reembolso.")
             }
-            .onAppear {
-                guard !hasAnimatedIn else { return }
-                hasAnimatedIn = true
-            }
         }
     }
 
-    private var heroCard: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Label(statusBadge.title.uppercased(), systemImage: "circle.fill")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .fontWeight(.semibold)
-                    .foregroundStyle(statusBadge.color)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(statusBadge.color.opacity(0.14))
-                    .clipShape(Capsule())
+    private var headerSection: some View {
+        Section {
+            VStack(spacing: 4) {
+                Text(amountText)
+                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(movement.type == .income ? Color.green : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
 
-                Spacer()
+                Text(movement.concept)
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
             }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .listRowBackground(Color.clear)
+        }
+    }
 
-            Circle()
-                .fill(movementIconColor.opacity(0.2))
-                .frame(width: 82, height: 82)
-                .overlay {
-                    if let emoji = movement.category?.emoji {
-                        Text(emoji)
-                            .font(.system(size: 42))
-                            .accessibilityHidden(true)
-                    } else {
-                        Image(systemName: movementIconName)
-                            .font(.system(size: 34, weight: .semibold))
-                            .foregroundStyle(movementIconColor)
+    private var detailsSection: some View {
+        Section {
+            FinanceValueRow("Fecha", value: movement.occurredAt.asSpanishDateTime())
+
+            if movement.type == .transfer {
+                accountRow("Desde", account: movement.account)
+                accountRow("Hacia", account: movement.destinationAccount)
+            } else {
+                accountRow("Cuenta", account: movement.account)
+
+                FinanceSelectionRow("Categoría", value: movement.category?.name) {
+                    showingCategoryPicker = true
+                } icon: {
+                    if let category = movement.category {
+                        CategoryIconView(iconRaw: category.iconRaw, color: category.color, size: 24)
                     }
                 }
-
-            Text(movement.concept)
-                .font(.title3)
-                .fontWeight(.semibold)
-                .multilineTextAlignment(.center)
-
-            Text(displayAmount.asCurrency(code: currencyCode))
-                .font(.system(size: 44, weight: .bold, design: .rounded))
-                .foregroundStyle(amountColor)
-
-            Text(movement.occurredAt.asSpanishDateTime())
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(18)
-        .background(
-            LinearGradient(
-                colors: heroGradientColors,
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 26))
-        .overlay(
-            Circle()
-                .fill(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.25))
-                .blur(radius: 30)
-                .offset(x: 100, y: -70)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 26)
-                .stroke(Color.white.opacity(colorScheme == .dark ? 0.12 : 0.65), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.12), radius: 20, x: 0, y: 12)
-    }
-
-    private var detailsCard: some View {
-        detailCard {
-            sectionTitle("Detalles")
-
-            if movement.type != .transfer {
-                HStack {
-                    Text("Categoría")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    Spacer(minLength: 10)
-
-                    Button {
-                        isShowingCategoryPicker = true
-                    } label: {
-                        MovementCategoryPickerPill(
-                            title: categoryLabel,
-                            iconName: categoryIconName,
-                            iconRaw: categoryIconRaw,
-                            tint: categoryTint
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Abre el selector de categoría")
-                    .onAppear {
-                        syncCategoryLabelFromMovement()
-                    }
-                    .onChange(of: movement.category?.id) { _, _ in
-                        syncCategoryLabelFromMovement()
-                    }
-                    .sheet(isPresented: $isShowingCategoryPicker) {
-                        MovementCategoryPickerSheet(
-                            selection: Binding(
-                                get: { movement.category },
-                                set: { newCategory in
-                                    movement.category = newCategory
-                                    movement.updatedAt = Date()
-                                    syncCategoryLabelFromMovement()
-                                }
-                            ),
-                            onCreateCategory: {}
-                        )
-                    }
-                }
             }
-
-            infoRow(title: "Tipo", value: movement.type.displayName)
-
-            if !movement.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Notas")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Text(movement.notes)
-                        .font(.subheadline)
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-    }
-
-    private var accountCard: some View {
-        detailCard {
-            sectionTitle("Cuenta")
-
-            infoRow(title: "Cuenta", value: accountName)
-            infoRow(title: "Banco", value: accountBankName)
 
             if let resultingBalance = movement.resultingBalance {
-                infoRow(title: "Saldo tras", value: resultingBalance.asCurrency(code: currencyCode))
+                FinanceValueRow(
+                    movement.type == .transfer ? "Saldo de origen después" : "Saldo después",
+                    value: money(resultingBalance)
+                )
+            }
+
+            if !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Nota")
+                        .foregroundStyle(.secondary)
+                    Text(notes)
+                        .textSelection(.enabled)
+                }
+                .font(.subheadline)
+            }
+
+            if movement.type == .expense {
+                Toggle(isOn: isExcludedFromMyExpenses) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Quitar de mis gastos")
+                            .font(.subheadline)
+                        Text("No contará en estadísticas ni presupuestos")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
+        .financeGlassFormSection()
     }
 
-    private var transferCard: some View {
-        detailCard {
-            sectionTitle("Transferencia")
-
-            infoRow(title: "Desde", value: movement.account?.name ?? "Cuenta eliminada")
-            infoRow(title: "Hacia", value: movement.destinationAccount?.name ?? "Cuenta eliminada")
-            infoRow(title: "Importe", value: movement.amount.asCurrency(code: currencyCode), valueColor: .blue)
-        }
+    private func accountRow(_ title: String, account: BankAccount?) -> some View {
+        FinanceValueRow(title, value: account?.name ?? "Cuenta eliminada", detail: account?.bank?.name)
     }
 
-    private var ownershipCard: some View {
-        detailCard {
-            sectionTitle("Mis gastos")
+    private var reimbursementsSection: some View {
+        Section {
+            if shouldShowReimbursementTracking {
+                if let ownPart = movement.normalizedPersonalAmount, ownPart > 0 {
+                    FinanceValueRow("Tu parte", value: money(ownPart))
+                }
+                FinanceValueRow("Te tienen que devolver", value: money(expectedReimbursement))
+                if recoveredReimbursement > 0 {
+                    FinanceValueRow("Te han devuelto", value: money(recoveredReimbursement), valueColor: .green)
+                }
+                if pendingReimbursement > 0, recoveredReimbursement > 0 {
+                    FinanceValueRow("Falta", value: money(pendingReimbursement), valueColor: .orange)
+                }
+                if reimbursementOverage > 0 {
+                    FinanceValueRow("De más", value: money(reimbursementOverage))
+                }
+            }
 
-            Toggle("Quitar de mis gastos", isOn: isExcludedFromMyExpenses)
-                .font(.subheadline)
-
-            Text("Cuando está activado, este gasto no contará en estadísticas ni presupuestos.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-            if let myPart = movement.normalizedPersonalAmount {
-                infoRow(title: "Mi gasto", value: myPart.asCurrency(code: currencyCode))
+            ForEach(linkedReimbursements) { reimbursement in
+                relatedMovementRow(reimbursement)
             }
 
             if shouldShowReimbursementTracking {
-                infoRow(title: "Reembolso esperado", value: expectedReimbursement.asCurrency(code: currencyCode), valueColor: .orange)
-                infoRow(title: "Pendiente", value: pendingReimbursement.asCurrency(code: currencyCode), valueColor: pendingReimbursement == 0 ? .green : .secondary)
-
-                ProgressView(
-                    value: min((recoveredReimbursement as NSDecimalNumber).doubleValue, (expectedReimbursement as NSDecimalNumber).doubleValue),
-                    total: max((expectedReimbursement as NSDecimalNumber).doubleValue, 0.0001)
-                )
-                .tint(isFullyRecovered ? .green : .blue)
-
-                Text("Recuperado: \(recoveredReimbursement.asCurrency(code: currencyCode)) de \(expectedReimbursement.asCurrency(code: currencyCode))")
-                    .font(.caption)
-                    .foregroundStyle(isFullyRecovered ? .green : .secondary)
-
-                if reimbursementOverage > 0 {
-                    Text("Extra recibido: \(reimbursementOverage.asCurrency(code: currencyCode))")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                }
-
-                actionButton(
-                    title: "Registrar reembolso",
-                    systemImage: "plus.circle.fill",
-                    tint: .blue
-                ) {
+                Button("Registrar reembolso", systemImage: "plus") {
                     if quickReimbursementAccount == nil {
                         showingArchivedAccountAlert = true
                     } else {
@@ -464,150 +347,63 @@ struct MovementDetailView: View {
                     }
                 }
             }
-
-            if !linkedReimbursements.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(linkedReimbursements, id: \.id) { reimbursement in
-                        Button {
-                            relatedMovementToView = RelatedMovementSelection(
-                                id: reimbursement.id,
-                                movement: reimbursement
-                            )
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(reimbursement.concept)
-                                        .font(.subheadline)
-                                        .fontWeight(.medium)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-
-                                    Text(reimbursement.occurredAt.asSpanishShortDate())
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                Spacer()
-
-                                Text(reimbursement.amount.asCurrency(code: currencyCode))
-                                    .font(.subheadline)
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(.green)
-                            }
-                            .padding(10)
-                            .background(Color.green.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
+        } header: {
+            FinanceGlassSectionHeader(title: "Reembolsos")
         }
+        .financeGlassFormSection()
     }
 
-    private var reimbursementSourceCard: some View {
-        detailCard {
-            sectionTitle("Reembolso de")
-
+    private var reimbursementSourceSection: some View {
+        Section {
             if let reimbursementSourceExpense {
-                Button {
-                    relatedMovementToView = RelatedMovementSelection(
-                        id: reimbursementSourceExpense.id,
-                        movement: reimbursementSourceExpense
-                    )
-                } label: {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(reimbursementSourceExpense.concept)
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-
-                            Text(reimbursementSourceExpense.occurredAt.asSpanishShortDate())
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        Text(reimbursementSourceExpense.amount.asCurrency(code: currencyCode))
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.red)
-                    }
-                    .padding(10)
-                    .background(Color.red.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-                .buttonStyle(.plain)
+                relatedMovementRow(reimbursementSourceExpense)
             } else {
-                Text("Este reembolso está vinculado a un gasto que ya no se encuentra.")
-                    .font(.caption)
+                Text("El gasto de este reembolso ya no existe.")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            FinanceGlassSectionHeader(title: "Reembolso de")
         }
+        .financeGlassFormSection()
     }
 
-    private var heroGradientColors: [Color] {
-        if colorScheme == .dark {
-            return [
-                Color(red: 0.23, green: 0.24, blue: 0.28),
-                Color(red: 0.09, green: 0.10, blue: 0.13)
-            ]
+    private func relatedMovementRow(_ related: Movement) -> some View {
+        Button {
+            relatedMovementToView = RelatedMovementSelection(id: related.id, movement: related)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(related.concept)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(related.occurredAt.asSpanishShortDate())
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 8)
+
+                Text(money(related.amount))
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline)
+            .contentShape(Rectangle())
         }
-
-        return [
-            Color(red: 0.94, green: 0.96, blue: 1.0),
-            Color.white
-        ]
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
     }
 
-    private func detailCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            content()
-        }
-        .padding(2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-    }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .foregroundStyle(.secondary)
-            .tracking(0.8)
-    }
-
-    private func infoRow(title: String, value: String, valueColor: Color = .primary) -> some View {
-        HStack {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 10)
-
-            Text(value)
-                .font(.subheadline)
-                .fontWeight(.semibold)
-                .foregroundStyle(valueColor)
-                .multilineTextAlignment(.trailing)
-        }
-    }
-
-    private func actionButton(title: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-        }
-        .financeGlassSecondaryAction(tint: tint)
-    }
-
-    private func syncCategoryLabelFromMovement() {
-        categoryLabel = movement.category?.name ?? "Sin categoría"
-        categoryIconName = movement.category?.iconName ?? "tag"
-        categoryIconRaw = movement.category?.iconRaw
-        categoryTint = movement.category?.color ?? .secondary
+    private func money(_ amount: Decimal) -> String {
+        amount.masked(hideBalances, code: currencyCode)
     }
 
     private func fetchMovement(id: UUID) throws -> Movement? {
@@ -616,15 +412,5 @@ struct MovementDetailView: View {
         })
         descriptor.fetchLimit = 1
         return try modelContext.fetch(descriptor).first
-    }
-
-}
-
-private extension View {
-    func revolutReveal(index: Int, shown: Bool) -> some View {
-        self
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : CGFloat(16 + (index * 3)))
-            .animation(.spring(response: 0.42, dampingFraction: 0.88).delay(Double(index) * 0.035), value: shown)
     }
 }

@@ -30,8 +30,8 @@ struct AddMovementView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
 
-    @Query(sort: \BankAccount.name) private var accounts: [BankAccount]
-    @Query(sort: \MovementCategory.name) private var categories: [MovementCategory]
+    @Query(sort: [SortDescriptor(\BankAccount.name)]) private var accounts: [BankAccount]
+    @Query(sort: [SortDescriptor(\MovementCategory.name)]) private var categories: [MovementCategory]
     @Query(sort: \RecurringMovement.updatedAt, order: .reverse) private var recurringMovements: [RecurringMovement]
     @Query(sort: \Movement.occurredAt, order: .reverse) private var movements: [Movement]
     @Query private var linkedReimbursementIncomes: [Movement]
@@ -44,7 +44,6 @@ struct AddMovementView: View {
     @State private var amountExpression: String = ""
     @State private var concept: String = ""
     @State private var selectedCategory: MovementCategory?
-    @State private var categorySearchText: String = ""
     @State private var isCreatingNewCategory = false
     @State private var occurredAt: Date = Date()
     @State private var notes: String = ""
@@ -62,7 +61,7 @@ struct AddMovementView: View {
     @State private var isReimbursementIncome = false
     @State private var selectedReimbursementExpense: Movement?
     @State private var showingQuickReimbursementSheet = false
-    @State private var cachedAccountGroups: [MovementAccountBankGroup] = []
+    @State private var activePicker: MovementEditorPicker?
     @FocusState private var heroFocusedField: MovementDraftHeroField?
     @FocusState private var personalAmountFocused: Bool
 
@@ -119,14 +118,6 @@ struct AddMovementView: View {
         return "Nuevo movimiento"
     }
 
-    private var movementTint: Color {
-        switch movementType {
-        case .expense: return .red
-        case .income: return .green
-        case .transfer: return .blue
-        }
-    }
-
     init(
         movementToEdit: Movement? = nil,
         preselectedType: MovementType? = nil,
@@ -161,13 +152,6 @@ struct AddMovementView: View {
         )
     }
 
-    private var filteredCategories: [MovementCategory] {
-        if categorySearchText.isEmpty {
-            return categories
-        }
-        return categories.filter { $0.name.localizedCaseInsensitiveContains(categorySearchText) }
-    }
-
     private var accountsSortedByBankThenName: [BankAccount] {
         activeAccounts.sorted { lhs, rhs in
             let bankComparison = lhs.bankDisplayName.localizedCaseInsensitiveCompare(rhs.bankDisplayName)
@@ -186,57 +170,6 @@ struct AddMovementView: View {
 
     private var activeAccounts: [BankAccount] {
         accounts.filter(\.isActive)
-    }
-
-    private var accountGroupingSignature: String {
-        accountsSortedByBankThenName.map(\.id.uuidString).joined(separator: "|")
-    }
-
-    private func buildAccountGroups(from sortedAccounts: [BankAccount]) -> [MovementAccountBankGroup] {
-        let grouped = Dictionary(grouping: sortedAccounts) { account in
-            account.bank?.id.uuidString ?? "no-bank"
-        }
-
-        return grouped
-            .compactMap { key, groupedAccounts in
-                guard let first = groupedAccounts.first else { return nil }
-                return MovementAccountBankGroup(id: key, bankName: first.bankDisplayName, accounts: groupedAccounts)
-            }
-            .sorted { lhs, rhs in
-                lhs.bankName.localizedCaseInsensitiveCompare(rhs.bankName) == .orderedAscending
-            }
-    }
-
-    private func refreshCachedAccountGroups() {
-        cachedAccountGroups = buildAccountGroups(from: accountsSortedByBankThenName)
-    }
-
-    private var selectedAccountIDBinding: Binding<UUID?> {
-        Binding(
-            get: { selectedAccount?.id },
-            set: { newID in
-                selectedAccount = newID.flatMap { id in
-                    activeAccounts.first { $0.id == id }
-                }
-            }
-        )
-    }
-
-    private var selectedDestinationAccountIDBinding: Binding<UUID?> {
-        Binding(
-            get: { selectedDestinationAccount?.id },
-            set: { newID in
-                selectedDestinationAccount = newID.flatMap { id in
-                    activeAccounts.first { $0.id == id }
-                }
-            }
-        )
-    }
-
-    private var canCreateNewCategory: Bool {
-        let trimmed = categorySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return !categories.contains { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
     }
 
     private var canConfigureOwnershipFields: Bool {
@@ -319,443 +252,25 @@ struct AddMovementView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let walletExpenseDraft {
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Borrador desde Wallet", systemImage: "wallet.pass.fill")
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-
-                            Text("Revisa el importe y el comercio, elige la cuenta y la categoría y pulsa Guardar. Finance no registrará nada antes de esa confirmación.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-
-                            if let cardName = walletExpenseDraft.cardName {
-                                Label(cardName, systemImage: "creditcard")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            if let sourceCurrencyCode = walletExpenseDraft.currencyCode,
-                               sourceCurrencyCode != appCurrencyCode {
-                                Label(
-                                    "Wallet indicó \(sourceCurrencyCode), pero Finance usa \(appCurrencyCode). Revisa el importe antes de guardar.",
-                                    systemImage: "exclamationmark.triangle.fill"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .financeGlassColorCard(
-                            gradient: LinearGradient(
-                                colors: [Color.blue.opacity(0.18), Color.financeAccent.opacity(0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            cornerRadius: FinanceGlassTokens.Radius.card
-                        )
-                        .accessibilityElement(children: .combine)
-                    }
-                    .financeGlassClearListRow()
-                }
-
-                if receiptScanDraft != nil {
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Borrador desde ticket", systemImage: "doc.viewfinder.fill")
-                                .font(.headline)
-
-                            Text("Revisa los datos detectados, completa la cuenta y la categoría y pulsa Guardar. Finance no registrará nada hasta tu confirmación.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-
-                            Label("Cuenta y categoría: selección manual", systemImage: "hand.tap.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-
-                            if let receiptScanDraft {
-                                ForEach(receiptScanDraft.warnings, id: \.self) { warning in
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundStyle(Color(red: 0.66, green: 0.29, blue: 0.03))
-                                            .accessibilityHidden(true)
-
-                                        Text(warning)
-                                            .foregroundStyle(.primary)
-                                    }
-                                    .font(.caption)
-                                }
-
-                                if receiptScanDraft.amountStatus == .ambiguous {
-                                    Toggle("Confirmar importe sugerido", isOn: $hasConfirmedReceiptAmount)
-                                        .font(.caption)
-                                        .tint(.orange)
-                                }
-
-                                if receiptCurrencyMismatch {
-                                    Label {
-                                        Text("El ticket está en \(receiptScanDraft.currencyCode ?? "otra moneda") y Finance registra importes en \(appCurrencyCode). Convierte o revisa el importe manualmente.")
-                                            .foregroundStyle(.primary)
-                                    } icon: {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundStyle(Color(red: 0.66, green: 0.29, blue: 0.03))
-                                    }
-                                    .font(.caption)
-
-                                    Toggle("He revisado o convertido el importe", isOn: $hasConfirmedReceiptCurrencyMismatch)
-                                        .font(.caption)
-                                        .tint(.orange)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .financeGlassColorCard(
-                            gradient: LinearGradient(
-                                colors: [Color.financeAccent.opacity(0.18), Color.teal.opacity(0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            cornerRadius: FinanceGlassTokens.Radius.card
-                        )
-                        .accessibilityElement(children: .combine)
-                    }
-                    .financeGlassClearListRow()
-                }
-
-                if isDuplicating {
-                    Section {
-                        Label(
-                            "Se creará un movimiento nuevo con estos datos. La fecha será la de ahora y no se copiarán saldo, reembolso ni recurrencia.",
-                            systemImage: "doc.on.doc"
-                        )
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityElement(children: .combine)
-                    }
-                    .financeGlassClearListRow()
-                }
-
-                Section {
-                    MovementDraftHero(
-                        title: $concept,
-                        amountText: $amountText,
-                        amountExpression: $amountExpression,
-                        amountErrorMessage: $amountCalculatorError,
-                        type: $movementType,
-                        isMovementTypeLocked: isMovementTypeLocked,
-                        selectedAccount: $selectedAccount,
-                        selectedDestinationAccount: $selectedDestinationAccount,
-                    selectedCategory: $selectedCategory,
-                    categories: categories,
-                    hasActiveAccounts: !activeAccounts.isEmpty,
-                    currencyCode: appCurrencyCode,
-                    tint: movementTint,
-                    focusedField: $heroFocusedField,
-                        onAmountDone: {
-                            heroFocusedField = nil
-                        },
-                        onDismissAmountKeyboard: dismissAmountKeyboardIfActive,
-                        onCreateCategory: {
-                            categorySearchText = ""
-                            isCreatingNewCategory = true
-                        }
-                    )
-                }
-                .financeGlassClearListRow()
-
-                if movementType == .expense && canConfigureOwnershipFields {
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Toggle("Definir mi gasto", isOn: $isSharedExpense)
-                                .tint(movementTint)
-                                .simultaneousGesture(TapGesture().onEnded {
-                                    dismissAmountKeyboardIfActive()
-                                })
-
-                            if isSharedExpense {
-                                MovementEditorInlineAmountRow(
-                                    label: "Mi parte",
-                                    text: $personalAmountText,
-                                    expression: $personalAmountExpression,
-                                    errorMessage: $amountCalculatorError,
-                                    currencyCode: appCurrencyCode,
-                                    tint: movementTint,
-                                    isFocused: $personalAmountFocused,
-                                    onDone: {
-                                        personalAmountFocused = false
-                                    }
-                                )
-
-                                if draftSharedExpenseTotal > 0 {
-                                    Text("Total: \(draftSharedExpenseTotal.asCurrency(code: appCurrencyCode)) · Mi parte: \(draftSharedExpensePersonalAmount.asCurrency(code: appCurrencyCode))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                if willUnlinkReimbursementsOnSave {
-                                    Text("Al guardar, \(linkedReimbursementsForEditedExpense.count) \(linkedReimbursementsForEditedExpense.count == 1 ? "reembolso" : "reembolsos") dejarán de estar vinculados y pasarán a ingresos normales.")
-                                        .font(.caption2)
-                                        .foregroundStyle(.orange)
-                                }
-
-                                if isEditing {
-                                    if expectedReimbursementForDraftExpense > 0 {
-                                        Divider()
-
-                                        ProgressView(
-                                            value: min((recoveredAmountForEditedExpense as NSDecimalNumber).doubleValue, (expectedReimbursementForDraftExpense as NSDecimalNumber).doubleValue),
-                                            total: max((expectedReimbursementForDraftExpense as NSDecimalNumber).doubleValue, 0.0001)
-                                        )
-                                        .tint(isReimbursementFullyRecovered ? .green : .blue)
-
-                                        Text("Recuperado: \(recoveredAmountForEditedExpense.asCurrency(code: appCurrencyCode)) de \(expectedReimbursementForDraftExpense.asCurrency(code: appCurrencyCode))")
-                                            .font(.caption)
-                                            .foregroundStyle(isReimbursementFullyRecovered ? .green : .secondary)
-
-                                        Text("Pendiente: \(pendingReimbursementForEditedExpense.asCurrency(code: appCurrencyCode))")
-                                            .font(.caption)
-                                            .foregroundStyle(isReimbursementFullyRecovered ? .green : .secondary)
-
-                                        if reimbursementOverageForEditedExpense > 0 {
-                                            Text("Extra recibido: \(reimbursementOverageForEditedExpense.asCurrency(code: appCurrencyCode))")
-                                                .font(.caption)
-                                                .foregroundStyle(.green)
-                                        }
-
-                                        Button {
-                                            showingQuickReimbursementSheet = true
-                                        } label: {
-                                            HStack(spacing: 8) {
-                                                Image(systemName: "plus.circle.fill")
-                                                Text("Registrar reembolso")
-                                                    .fontWeight(.semibold)
-                                            }
-                                            .font(.subheadline)
-                                            .foregroundStyle(Color.financeAccent)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.vertical, 4)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityLabel("Registrar reembolso")
-                                    }
-
-                                    if !linkedReimbursementsForEditedExpense.isEmpty {
-                                        ForEach(linkedReimbursementsForEditedExpense.prefix(5), id: \.id) { reimbursement in
-                                            HStack {
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(reimbursement.concept)
-                                                        .font(.subheadline)
-                                                        .lineLimit(1)
-                                                    Text(reimbursement.occurredAt.asSpanishShortDate())
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                }
-
-                                                Spacer()
-
-                                                Text(reimbursement.amount.asCurrency(code: appCurrencyCode))
-                                                    .font(.caption)
-                                                    .fontWeight(.semibold)
-                                                    .foregroundStyle(.green)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if !isSharedExpense, isEditing, !linkedReimbursementsForEditedExpense.isEmpty {
-                                Text("Al guardar, \(linkedReimbursementsForEditedExpense.count) \(linkedReimbursementsForEditedExpense.count == 1 ? "reembolso" : "reembolsos") dejarán de estar vinculados y pasarán a ingresos normales.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        MovementEditorSectionHeader(title: "Gasto compartido", systemImage: "person.2.fill", subtitle: "Controla tu parte y reembolsos", tint: .financeAccent)
-                    }
-                    .movementEditorDetailSection()
-                }
-
-                if movementType == .income && canConfigureOwnershipFields && isReimbursementIncome {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let selectedReimbursementExpense {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Gasto vinculado")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-
-                                    HStack(alignment: .center) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(selectedReimbursementExpense.concept)
-                                                .font(.subheadline.weight(.medium))
-                                            Text(selectedReimbursementExpense.occurredAt.asSpanishShortDate())
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-
-                                        Spacer(minLength: 12)
-
-                                        Text(selectedReimbursementExpense.amount.asCurrency(code: appCurrencyCode))
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.red)
-                                    }
-                                }
-
-                                Text("Este vínculo se define desde el gasto con \"Registrar reembolso\".")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("Este reembolso está vinculado a un gasto que ya no se encuentra.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        MovementEditorSectionHeader(title: "Reembolso", systemImage: "arrow.down.circle.fill", subtitle: "Ingreso vinculado a un gasto", tint: .financeAccent)
-                    }
-                    .movementEditorDetailSection()
-                }
-
-                if !isRecurring || isEditing {
-                    Section {
-                        DatePicker("Fecha del movimiento", selection: $occurredAt, displayedComponents: [.date, .hourAndMinute])
-                    } header: {
-                        MovementEditorSectionHeader(title: "Fecha", systemImage: "calendar", subtitle: "Cuándo ocurrió", tint: .financeAccent)
-                    }
-                    .movementEditorDetailSection()
-                }
-
-                if allowsRecurringConfiguration {
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if let linkedRecurringRuleForEditing {
-                                if linkedRecurringRuleForEditing.isActive {
-                                    Picker("Aplicar cambios", selection: $recurringEditScope) {
-                                        ForEach(RecurringMovementEditScope.allCases) { scope in
-                                            Text(scope.title)
-                                                .tag(scope)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented)
-
-                                    if recurringEditScope == .thisAndFuture {
-                                        Picker("Frecuencia", selection: $recurringFrequency) {
-                                            ForEach(RecurringMovementFrequency.allCases) { frequency in
-                                                Text(frequency.displayName)
-                                                    .tag(frequency)
-                                            }
-                                        }
-                                        // Las cuotas de una deuda son siempre mensuales.
-                                        .disabled(linkedRecurringRuleForEditing.debtId != nil)
-
-                                        Toggle("Fecha de fin", isOn: $recurringHasEndDate)
-
-                                        if recurringHasEndDate {
-                                            DatePicker(
-                                                "Fin",
-                                                selection: $recurringEndDate,
-                                                in: recurringStartDate...,
-                                                displayedComponents: .date
-                                            )
-                                        }
-
-                                        automaticRegistrationToggle
-                                        subscriptionToggle
-
-                                        Text("La plantilla se actualizará desde la ocurrencia programada del \(recurringStartDate.asSpanishShortDate()). Los movimientos anteriores conservarán sus importes reales.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    } else {
-                                        Text("Solo se actualizará este movimiento. La plantilla recurrente no cambiará.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                } else {
-                                    Text("Esta recurrencia ya está finalizada. Solo se actualizará este movimiento.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            } else {
-                                Toggle("Marcar como recurrente", isOn: $isRecurring)
-                                    .tint(movementTint)
-
-                                if isRecurring {
-                                    Picker("Frecuencia", selection: $recurringFrequency) {
-                                        ForEach(RecurringMovementFrequency.allCases) { frequency in
-                                            Text(frequency.displayName)
-                                                .tag(frequency)
-                                        }
-                                    }
-
-                                    DatePicker(
-                                        movementType == .transfer ? "Primera transferencia" : "Primer cobro/pago",
-                                        selection: $recurringStartDate,
-                                        displayedComponents: .date
-                                    )
-
-                                    Toggle("Fecha de fin", isOn: $recurringHasEndDate)
-
-                                    if recurringHasEndDate {
-                                        DatePicker(
-                                            "Fin",
-                                            selection: $recurringEndDate,
-                                            in: recurringStartDate...,
-                                            displayedComponents: .date
-                                        )
-                                    }
-
-                                    automaticRegistrationToggle
-                                    subscriptionToggle
-
-                                    Text(recurringExplanation)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        MovementEditorSectionHeader(title: "Recurrencia", systemImage: "repeat", subtitle: movementType == .transfer ? "Repite esta transferencia" : "Convierte pagos periódicos en pendientes", tint: .financeAccent)
-                    }
-                    .movementEditorDetailSection()
-                }
-
-                Section {
-                    TextField("Añade una nota...", text: $notes, axis: .vertical)
-                        .lineLimit(2...5)
-                } header: {
-                    MovementEditorSectionHeader(title: "Notas", systemImage: "note.text", subtitle: "Opcional", tint: .financeAccent)
-                }
-                .movementEditorDetailSection()
+                draftNoticeSections
+                amountSection
+                selectionSection
+                detailsSection
+                linkedRecurringSection
+                reimbursementSection
             }
-            .financeGlassListContainer()
+            .financeFormContainer()
             .scrollDismissesKeyboard(.immediately)
-            .financeGlassPageBackground()
             .navigationTitle(editorNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Cerrar")
+                    FinanceCancelButton { dismiss() }
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        saveMovement()
-                    } label: {
-                        Label(isEditing ? "Actualizar" : "Guardar", systemImage: "checkmark")
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(activeAccounts.isEmpty)
-                    .accessibilityLabel(isEditing ? "Actualizar movimiento" : "Guardar movimiento")
+                    FinanceConfirmButton(isEditing ? "Guardar cambios" : "Guardar movimiento") { saveMovement() }
+                        .disabled(activeAccounts.isEmpty)
                 }
 
                 if heroFocusedField != .amount, !personalAmountFocused {
@@ -795,20 +310,12 @@ struct AddMovementView: View {
             .movementEditorSheetPresentation(isEditing: isEditing)
             .environment(\.dismissAmountKeyboard, dismissAmountKeyboardIfActive)
             .onAppear {
-                refreshCachedAccountGroups()
                 setupDefaults()
-                if !isEditing, !isDuplicating, linkedReimbursementExpenseID == nil {
-                    heroFocusedField = walletExpenseDraft == nil && receiptScanDraft == nil ? .concept : nil
-                }
-            }
-            .onChange(of: accountGroupingSignature) { _, _ in
-                refreshCachedAccountGroups()
             }
             .onChange(of: movementType) { _, newValue in
                 if newValue == .transfer {
                     selectedCategory = nil
-                    categorySearchText = ""
-                    isSharedExpense = false
+                                        isSharedExpense = false
                     personalAmountText = ""
                     personalAmountExpression = ""
                     if !allowsReimbursementLinkingInThisContext {
@@ -817,10 +324,6 @@ struct AddMovementView: View {
                     }
                     ensureTransferAccountsAreDifferent()
                 } else {
-                    if selectedCategory == nil {
-                        selectedCategory = categories.first
-                    }
-
                     if newValue != .expense {
                         isSharedExpense = false
                         personalAmountText = ""
@@ -856,11 +359,31 @@ struct AddMovementView: View {
                     ensureTransferAccountsAreDifferent()
                 }
             }
+            .sheet(item: $activePicker) { picker in
+                switch picker {
+                case .type:
+                    MovementTypePickerSheet(selection: $movementType)
+                case .account:
+                    MovementAccountPickerSheet(
+                        selection: $selectedAccount,
+                        navigationTitle: movementType == .transfer ? "Desde" : "Cuenta"
+                    )
+                case .destination:
+                    MovementAccountPickerSheet(
+                        selection: $selectedDestinationAccount,
+                        navigationTitle: "Hacia",
+                        excludingAccountID: selectedAccount?.id
+                    )
+                case .category:
+                    MovementCategoryPickerSheet(selection: $selectedCategory) {
+                        isCreatingNewCategory = true
+                    }
+                }
+            }
             .sheet(isPresented: $isCreatingNewCategory) {
                 CategoryEditorSheet(onSaved: { category in
                     selectedCategory = category
-                    categorySearchText = ""
-                })
+                                    })
             }
             .sheet(isPresented: $showingQuickReimbursementSheet) {
                 if let movementToEdit {
@@ -877,6 +400,316 @@ struct AddMovementView: View {
             } message: {
                 Text(validationMessage)
             }
+        }
+    }
+
+    // MARK: - Secciones
+
+    @ViewBuilder
+    private var draftNoticeSections: some View {
+        if let walletExpenseDraft {
+            Section {
+                Text("Revisa el importe y el comercio, y elige la cuenta y la categoría. No se guarda nada hasta que lo confirmes.")
+                if let cardName = walletExpenseDraft.cardName {
+                    LabeledContent("Tarjeta", value: cardName)
+                }
+                if let sourceCurrencyCode = walletExpenseDraft.currencyCode,
+                   sourceCurrencyCode != appCurrencyCode {
+                    warningLabel("Wallet indicó \(sourceCurrencyCode), pero Finance usa \(appCurrencyCode). Revisa el importe.")
+                }
+            }
+            .financeGlassFormSection()
+        }
+
+        if let receiptScanDraft {
+            Section {
+                Text("Revisa los datos del ticket y elige la cuenta y la categoría. No se guarda nada hasta que lo confirmes.")
+                ForEach(receiptScanDraft.warnings, id: \.self) { warningLabel($0) }
+                if receiptAmountIsAmbiguous {
+                    Toggle("El importe es correcto", isOn: $hasConfirmedReceiptAmount)
+                }
+                if receiptCurrencyMismatch {
+                    warningLabel("El ticket está en \(receiptScanDraft.currencyCode ?? "otra moneda") y Finance usa \(appCurrencyCode). Convierte el importe a mano.")
+                    Toggle("He revisado o convertido el importe", isOn: $hasConfirmedReceiptCurrencyMismatch)
+                }
+            }
+            .financeGlassFormSection()
+        }
+
+        if isDuplicating {
+            Section {
+                Text("Se creará un movimiento nuevo con la fecha de ahora. No se copian el reembolso ni la repetición.")
+                    .foregroundStyle(.secondary)
+            }
+            .financeGlassFormSection()
+        }
+    }
+
+    private func warningLabel(_ text: String) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        }
+        .font(.subheadline)
+    }
+
+    private var amountSection: some View {
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                AmountCalculatorHeroAmountField(
+                    displayAmount: $amountText,
+                    expression: $amountExpression,
+                    errorMessage: $amountCalculatorError,
+                    placeholder: "0,00",
+                    font: .system(size: 36, weight: .bold, design: .rounded),
+                    tint: .financeAccent,
+                    accessibilityLabel: "Importe",
+                    focus: $heroFocusedField,
+                    focusesOnAppear: startsOnAmount,
+                    onDone: { heroFocusedField = nil }
+                )
+                CurrencySymbolLabel(code: appCurrencyCode, companion: .hero)
+            }
+            .padding(.vertical, 6)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+
+            TextField("Concepto", text: $concept, axis: .vertical)
+                .textInputAutocapitalization(.sentences)
+                .focused($heroFocusedField, equals: .concept)
+        }
+        .financeGlassFormSection()
+    }
+
+    /// Tipo, cuenta y categoría abren su propia vista: el `Menu` nativo deja la etiqueta
+    /// desincronizada al hacer scroll (ver DESIGN.md, «Selectores»).
+    private var selectionSection: some View {
+        Section {
+            FinanceSelectionRow("Tipo", value: movementType.displayName) {
+                open(.type)
+            } icon: {
+                Image(systemName: movementType.icon)
+                    .foregroundStyle(movementType.color)
+            }
+            .disabled(isMovementTypeLocked)
+
+            FinanceSelectionRow(
+                movementType == .transfer ? "Desde" : "Cuenta",
+                value: selectedAccount?.name,
+                detail: selectedAccount?.bankDisplayName
+            ) {
+                open(.account)
+            }
+            .disabled(activeAccounts.isEmpty)
+
+            if movementType == .transfer {
+                FinanceSelectionRow(
+                    "Hacia",
+                    value: selectedDestinationAccount?.name,
+                    detail: selectedDestinationAccount?.bankDisplayName
+                ) {
+                    open(.destination)
+                }
+                .disabled(activeAccounts.isEmpty)
+            } else {
+                FinanceSelectionRow("Categoría", value: selectedCategory?.name) {
+                    open(.category)
+                } icon: {
+                    if let selectedCategory {
+                        CategoryIconView(iconRaw: selectedCategory.iconRaw, color: selectedCategory.color, size: 26)
+                    }
+                }
+            }
+        }
+        .financeGlassFormSection()
+    }
+
+    private var startsOnAmount: Bool {
+        !isEditing && !isDuplicating && linkedReimbursementExpenseID == nil
+            && walletExpenseDraft == nil && receiptScanDraft == nil
+    }
+
+    private func open(_ picker: MovementEditorPicker) {
+        dismissAmountKeyboardIfActive()
+        heroFocusedField = nil
+        activePicker = picker
+    }
+
+    private var detailsSection: some View {
+        Section {
+            if !isRecurring || isEditing {
+                DatePicker("Fecha", selection: $occurredAt, displayedComponents: [.date, .hourAndMinute])
+            }
+
+            if allowsRecurringConfiguration, linkedRecurringRuleForEditing == nil {
+                Toggle("Se repite", isOn: $isRecurring)
+                if isRecurring {
+                    recurringRows(startTitle: "Primera vez")
+                    explanation(recurringExplanation)
+                }
+            }
+
+            if movementType == .expense && canConfigureOwnershipFields {
+                Toggle("Gasto compartido", isOn: $isSharedExpense)
+                sharedExpenseRows
+            }
+
+            TextField("Nota", text: $notes, axis: .vertical)
+                .lineLimit(1...5)
+        }
+        .movementEditorDetailSection()
+    }
+
+    @ViewBuilder
+    private func recurringRows(startTitle: String?) -> some View {
+        Picker("Cada cuánto", selection: $recurringFrequency) {
+            ForEach(RecurringMovementFrequency.allCases) { frequency in
+                Text(frequency.displayName).tag(frequency)
+            }
+        }
+        .pickerStyle(.navigationLink)
+        // Las cuotas de una deuda son siempre mensuales.
+        .disabled(linkedRecurringRuleForEditing?.debtId != nil)
+
+        if let startTitle {
+            DatePicker(startTitle, selection: $recurringStartDate, displayedComponents: .date)
+        }
+
+        Toggle("Tiene fecha de fin", isOn: $recurringHasEndDate)
+        if recurringHasEndDate {
+            DatePicker("Última vez", selection: $recurringEndDate, in: recurringStartDate..., displayedComponents: .date)
+        }
+
+        automaticRegistrationToggle
+        subscriptionToggle
+    }
+
+    private func explanation(_ text: String, tint: Color = .secondary) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(tint)
+    }
+
+    @ViewBuilder
+    private var sharedExpenseRows: some View {
+        let linkedCount = linkedReimbursementsForEditedExpense.count
+
+        if isSharedExpense {
+            MovementEditorInlineAmountRow(
+                label: "Mi parte",
+                text: $personalAmountText,
+                expression: $personalAmountExpression,
+                errorMessage: $amountCalculatorError,
+                currencyCode: appCurrencyCode,
+                tint: .financeAccent,
+                isFocused: $personalAmountFocused,
+                onDone: { personalAmountFocused = false }
+            )
+
+            if expectedReimbursementForDraftExpense > 0 {
+                LabeledContent(
+                    "Te deben",
+                    value: expectedReimbursementForDraftExpense.asCurrency(code: appCurrencyCode)
+                )
+            }
+
+            if isEditing, expectedReimbursementForDraftExpense > 0 {
+                if recoveredAmountForEditedExpense > 0 {
+                    LabeledContent(
+                        "Ya te han devuelto",
+                        value: recoveredAmountForEditedExpense.asCurrency(code: appCurrencyCode)
+                    )
+                }
+                if reimbursementOverageForEditedExpense > 0 {
+                    LabeledContent(
+                        "De más",
+                        value: reimbursementOverageForEditedExpense.asCurrency(code: appCurrencyCode)
+                    )
+                }
+                Button("Registrar reembolso") {
+                    showingQuickReimbursementSheet = true
+                }
+            }
+
+            if isEditing {
+                ForEach(linkedReimbursementsForEditedExpense.prefix(5), id: \.id) { reimbursement in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(reimbursement.concept)
+                                .lineLimit(1)
+                            Text(reimbursement.occurredAt.asSpanishShortDate())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(reimbursement.amount.asCurrency(code: appCurrencyCode))
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+        }
+
+        if willUnlinkReimbursementsOnSave {
+            explanation(
+                linkedCount == 1
+                    ? "Al guardar, el reembolso dejará de estar vinculado y pasará a ser un ingreso normal."
+                    : "Al guardar, los \(linkedCount) reembolsos dejarán de estar vinculados y pasarán a ser ingresos normales.",
+                tint: .orange
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var linkedRecurringSection: some View {
+        if allowsRecurringConfiguration, let rule = linkedRecurringRuleForEditing {
+            Section {
+                if rule.isActive {
+                    Picker("Aplicar cambios", selection: $recurringEditScope) {
+                        ForEach(RecurringMovementEditScope.allCases) { scope in
+                            Text(scope.title).tag(scope)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if recurringEditScope == .thisAndFuture {
+                        recurringRows(startTitle: nil)
+                    }
+                }
+            } header: {
+                FinanceGlassSectionHeader(title: "Pago recurrente")
+            } footer: {
+                if !rule.isActive {
+                    Text("Ya no se repite. Solo cambiará este movimiento.")
+                } else if recurringEditScope == .thisAndFuture {
+                    Text("Cambiará desde el \(recurringStartDate.asSpanishShortDate()). Los anteriores conservan su importe.")
+                } else {
+                    Text("Solo cambiará este movimiento; los próximos siguen igual.")
+                }
+            }
+            .movementEditorDetailSection()
+        }
+    }
+
+    @ViewBuilder
+    private var reimbursementSection: some View {
+        if movementType == .income && canConfigureOwnershipFields && isReimbursementIncome {
+            Section {
+                if let selectedReimbursementExpense {
+                    LabeledContent {
+                        Text(selectedReimbursementExpense.amount.asCurrency(code: appCurrencyCode))
+                    } label: {
+                        Text(selectedReimbursementExpense.concept)
+                        Text(selectedReimbursementExpense.occurredAt.asSpanishShortDate())
+                    }
+                } else {
+                    Text("El gasto que se devolvía ya no existe.")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                FinanceGlassSectionHeader(title: "Te devuelven este gasto")
+            }
+            .movementEditorDetailSection()
         }
     }
 
@@ -968,7 +801,6 @@ struct AddMovementView: View {
             recurringHasEndDate = false
             recurringEndDate = recurringStartDate
             didLoadExistingData = true
-            refreshCachedAccountGroups()
             return
         }
 
@@ -991,7 +823,6 @@ struct AddMovementView: View {
             recurringHasEndDate = false
             recurringEndDate = recurringStartDate
             didLoadExistingData = true
-            refreshCachedAccountGroups()
             return
         }
 
@@ -1054,16 +885,11 @@ struct AddMovementView: View {
         if selectedDestinationAccount == nil {
             selectedDestinationAccount = accountsSortedByBankThenName.dropFirst().first ?? accountsSortedByBankThenName.first
         }
-        if selectedCategory == nil {
-            selectedCategory = categories.first
-        }
-
         recurringFrequency = .monthly
         recurringStartDate = recurringCalendar.startOfDay(for: occurredAt)
         recurringEndDate = recurringStartDate
 
         ensureTransferAccountsAreDifferent()
-        refreshCachedAccountGroups()
     }
 
     private func parseHeroAmount() -> Decimal {
@@ -1187,7 +1013,7 @@ struct AddMovementView: View {
             recordSaveDiagnostic("resolve_category_before", accountID: selectedAccount.id)
             guard selectedCategory != nil else {
                 recordSaveDiagnostic("resolve_category_failed", accountID: selectedAccount.id)
-                validationMessage = "Selecciona o crea una categoría."
+                validationMessage = "Elige una categoría."
                 showingValidationAlert = true
                 return
             }
@@ -1503,14 +1329,12 @@ struct AddMovementView: View {
             movementType == .transfer ? "Anotarla automáticamente" : "Anotarlo automáticamente",
             isOn: $registersAutomatically
         )
-        .tint(movementTint)
     }
 
     @ViewBuilder
     private var subscriptionToggle: some View {
         if movementType == .expense, linkedRecurringRuleForEditing?.debtId == nil {
             Toggle("Es una suscripción", isOn: $isSubscription)
-                .tint(movementTint)
         }
     }
 
@@ -1776,272 +1600,15 @@ struct AddMovementView: View {
     }
 }
 
+private enum MovementEditorPicker: String, Identifiable {
+    case type, account, destination, category
+
+    var id: String { rawValue }
+}
+
 enum MovementDraftHeroField: Hashable {
     case concept
     case amount
-}
-
-private struct MovementDraftHero: View {
-    @Binding var title: String
-    @Binding var amountText: String
-    @Binding var amountExpression: String
-    @Binding var amountErrorMessage: String?
-    @Binding var type: MovementType
-    var isMovementTypeLocked: Bool = false
-    @Binding var selectedAccount: BankAccount?
-    @Binding var selectedDestinationAccount: BankAccount?
-    @Binding var selectedCategory: MovementCategory?
-    let categories: [MovementCategory]
-    let hasActiveAccounts: Bool
-    let currencyCode: String
-    let tint: Color
-    var focusedField: FocusState<MovementDraftHeroField?>.Binding
-    var onAmountDone: () -> Void
-    var onDismissAmountKeyboard: () -> Void
-    var onCreateCategory: () -> Void
-
-    @State private var accountLabel = "Sin cuenta"
-    @State private var destinationAccountLabel = "Sin destino"
-    @State private var categoryLabel = "Sin categoría"
-    @State private var categoryIconName = "tag"
-    @State private var categoryIconRaw: String?
-    @State private var categoryTint: Color = .secondary
-    @State private var isShowingCategoryPicker = false
-    @State private var accountBankLabel = ""
-    @State private var accountIconName = "creditcard"
-    @State private var accountTint: Color = .financeAccent
-    @State private var isShowingAccountPicker = false
-    @State private var destinationBankLabel = ""
-    @State private var destinationIconName = "arrow.down.left.circle"
-    @State private var destinationTint: Color = .financeAccent
-    @State private var isShowingDestinationAccountPicker = false
-    @State private var isShowingTypePicker = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 5) {
-                    typeSelector
-
-                    TextField("Concepto del movimiento", text: $title, axis: .vertical)
-                        .textInputAutocapitalization(.sentences)
-                        .font(.title3.weight(.bold))
-                        .lineLimit(1...)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .tint(tint)
-                        .focused(focusedField, equals: .concept)
-                }
-
-                Spacer()
-
-                FinanceGlassIconBadge(systemName: type.icon, tint: tint, size: 46)
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                AmountCalculatorHeroAmountField(
-                    displayAmount: $amountText,
-                    expression: $amountExpression,
-                    errorMessage: $amountErrorMessage,
-                    placeholder: "0,00",
-                    font: .system(size: 36, weight: .bold, design: .rounded),
-                    tint: tint,
-                    accessibilityLabel: "Importe",
-                    focus: focusedField,
-                    onDone: onAmountDone
-                )
-                .minimumScaleFactor(0.72)
-
-                CurrencySymbolLabel(code: currencyCode, companion: .hero)
-            }
-
-            HStack(spacing: 10) {
-                accountSelector
-                    .frame(maxWidth: .infinity)
-
-                if type == .transfer {
-                    destinationAccountSelector
-                        .frame(maxWidth: .infinity)
-                } else {
-                    categorySelector
-                        .frame(maxWidth: .infinity)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .financeGlassColorCard(
-            gradient: LinearGradient(
-                colors: [tint.opacity(0.20), Color.financeAccent.opacity(0.10), Color.white.opacity(0.05)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            cornerRadius: FinanceGlassTokens.Radius.hero
-        )
-        .onAppear(perform: syncSelectorLabels)
-        .onChange(of: selectedAccount?.id) { _, _ in syncSelectorLabels() }
-        .onChange(of: selectedDestinationAccount?.id) { _, _ in syncSelectorLabels() }
-        .onChange(of: selectedCategory?.id) { _, _ in syncSelectorLabels() }
-        .sheet(isPresented: $isShowingCategoryPicker) {
-            MovementCategoryPickerSheet(
-                selection: $selectedCategory,
-                onCreateCategory: onCreateCategory
-            )
-        }
-        .sheet(isPresented: $isShowingAccountPicker) {
-            MovementAccountPickerSheet(
-                selection: $selectedAccount,
-                navigationTitle: type == .transfer ? "Cuenta origen" : "Cuenta"
-            )
-        }
-        .sheet(isPresented: $isShowingDestinationAccountPicker) {
-            MovementAccountPickerSheet(
-                selection: $selectedDestinationAccount,
-                navigationTitle: "Cuenta destino",
-                excludingAccountID: selectedAccount?.id
-            )
-        }
-        .sheet(isPresented: $isShowingTypePicker) {
-            MovementTypePickerSheet(selection: $type)
-        }
-    }
-
-    private func syncSelectorLabels() {
-        if let selectedAccount {
-            accountLabel = selectedAccount.name
-            accountBankLabel = selectedAccount.bankDisplayName
-            accountIconName = selectedAccount.isInvestmentAccount ? "chart.line.uptrend.xyaxis" : "creditcard"
-            accountTint = selectedAccount.accountType.color
-        } else {
-            accountLabel = "Sin cuenta"
-            accountBankLabel = ""
-            accountIconName = "creditcard"
-            accountTint = .financeAccent
-        }
-
-        if let selectedDestinationAccount {
-            destinationAccountLabel = selectedDestinationAccount.name
-            destinationBankLabel = selectedDestinationAccount.bankDisplayName
-            destinationIconName = "arrow.down.left.circle"
-            destinationTint = selectedDestinationAccount.accountType.color
-        } else {
-            destinationAccountLabel = "Sin destino"
-            destinationBankLabel = ""
-            destinationIconName = "arrow.down.left.circle"
-            destinationTint = .financeAccent
-        }
-
-        categoryLabel = selectedCategory?.name ?? "Sin categoría"
-        categoryIconName = selectedCategory?.iconName ?? "tag"
-        categoryIconRaw = selectedCategory?.iconRaw
-        categoryTint = selectedCategory?.color ?? .secondary
-    }
-
-    @ViewBuilder
-    private var typeSelector: some View {
-        if isMovementTypeLocked {
-            movementTypeChip(
-                type: type,
-                showsChevron: false
-            )
-                .accessibilityLabel("Tipo de movimiento")
-                .accessibilityValue(type.displayName)
-                .accessibilityHint("No se puede cambiar en este movimiento")
-        } else {
-            Button {
-                onDismissAmountKeyboard()
-                if focusedField.wrappedValue == .concept {
-                    focusedField.wrappedValue = nil
-                }
-                isShowingTypePicker = true
-            } label: {
-                movementTypeChip(type: type, showsChevron: true)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Tipo de movimiento")
-            .accessibilityValue(type.displayName)
-            .accessibilityHint("Abre la pantalla de selección de tipo")
-        }
-    }
-
-    private func movementTypeChip(type: MovementType, showsChevron: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: type.icon)
-                .font(.caption.weight(.semibold))
-            Text(type.displayName)
-            if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.bold))
-            }
-        }
-        .font(.caption.weight(.bold))
-        .textCase(.uppercase)
-        .tracking(0.6)
-        .foregroundStyle(.primary)
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(type.color.opacity(0.16), in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(type.color.opacity(0.34), lineWidth: 1)
-        )
-        .contentShape(Capsule())
-    }
-
-    private var accountSelector: some View {
-        Button {
-            onDismissAmountKeyboard()
-            isShowingAccountPicker = true
-        } label: {
-            MovementAccountPickerPill(
-                accountName: accountLabel,
-                bankName: accountBankLabel.isEmpty ? "Selecciona una cuenta" : accountBankLabel,
-                systemImage: accountIconName,
-                tint: accountTint
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!hasActiveAccounts)
-        .accessibilityLabel(type == .transfer ? "Cuenta origen" : "Cuenta")
-        .accessibilityValue("\(accountLabel), \(accountBankLabel)")
-        .accessibilityHint("Abre el selector de cuenta")
-    }
-
-    private var destinationAccountSelector: some View {
-        Button {
-            onDismissAmountKeyboard()
-            isShowingDestinationAccountPicker = true
-        } label: {
-            MovementAccountPickerPill(
-                accountName: destinationAccountLabel,
-                bankName: destinationBankLabel.isEmpty ? "Selecciona destino" : destinationBankLabel,
-                systemImage: destinationIconName,
-                tint: destinationTint
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!hasActiveAccounts)
-        .accessibilityLabel("Cuenta destino")
-        .accessibilityValue("\(destinationAccountLabel), \(destinationBankLabel)")
-        .accessibilityHint("Abre el selector de cuenta destino")
-    }
-
-    private var categorySelector: some View {
-        Button {
-            onDismissAmountKeyboard()
-            isShowingCategoryPicker = true
-        } label: {
-            MovementCategoryPickerPill(
-                title: categoryLabel,
-                iconName: categoryIconName,
-                iconRaw: categoryIconRaw,
-                tint: categoryTint
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Categoría")
-        .accessibilityValue(categoryLabel)
-        .accessibilityHint("Abre el selector de categoría")
-    }
 }
 
 private extension View {
@@ -2088,36 +1655,6 @@ private struct MovementEditorInlineAmountRow: View {
     }
 }
 
-private struct MovementEditorSectionHeader: View {
-    let title: String
-    let systemImage: String
-    let subtitle: String
-    let tint: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 7) {
-                Image(systemName: systemImage)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .foregroundStyle(.primary.opacity(0.82))
-            }
-
-            Text(subtitle)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.top, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
 private struct DismissAmountKeyboardKey: EnvironmentKey {
 #if swift(>=6.0)
     static let defaultValue: @MainActor @Sendable () -> Void = {}
@@ -2141,38 +1678,14 @@ private extension EnvironmentValues {
 }
 
 private struct MovementEditorDetailSectionModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismissAmountKeyboard) private var dismissAmountKeyboard
-
-    private var surface: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.035)
-            : Color.black.opacity(0.025)
-    }
-
-    private var stroke: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.04)
-            : Color.black.opacity(0.03)
-    }
 
     func body(content: Content) -> some View {
         content
             .simultaneousGesture(TapGesture().onEnded {
                 dismissAmountKeyboard()
             })
-            .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
-            .listRowSeparator(.hidden)
-            .listRowBackground(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(stroke, lineWidth: 1)
-                    )
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-            )
+            .financeGlassFormSection()
     }
 }
 

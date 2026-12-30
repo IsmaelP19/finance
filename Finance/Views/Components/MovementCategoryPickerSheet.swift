@@ -15,14 +15,13 @@ struct MovementCategoryPickerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @Query(sort: \MovementCategory.name) private var categories: [MovementCategory]
+    @Query(sort: [SortDescriptor(\MovementCategory.name)]) private var categories: [MovementCategory]
     @Query private var recentMovements: [Movement]
 
     @Binding var selection: MovementCategory?
 
     var onCreateCategory: () -> Void
 
-    @State private var draftSelectionID: UUID?
     @State private var frozenFrequentCategories: [MovementCategory] = []
     @State private var frozenOtherCategories: [MovementCategory] = []
     @State private var hasFrozenLayout = false
@@ -47,12 +46,6 @@ struct MovementCategoryPickerSheet: View {
         })
     }
 
-    private var frequentSectionSubtitle: String {
-        Self.frequentCategoryLookbackDays == 14
-            ? "Más usadas en las últimas 2 semanas"
-            : "Más usadas en el último mes"
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -62,38 +55,29 @@ struct MovementCategoryPickerSheet: View {
                         otherSection
                     }
                 }
-                .padding(.horizontal, FinanceGlassTokens.Spacing.large)
+                .padding(.horizontal, 16)
                 .padding(.top, FinanceGlassTokens.Spacing.small)
                 .padding(.bottom, FinanceGlassTokens.Spacing.xLarge)
             }
             .financeGlassPageBackground()
             .navigationTitle("Categoría")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Cerrar sin guardar")
+                    FinanceCancelButton { dismiss() }
                 }
 
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        applyDraftSelectionAndDismiss()
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .fontWeight(.semibold)
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Crear categoría", systemImage: "plus") {
+                        dismiss()
+                        DispatchQueue.main.async {
+                            onCreateCategory()
+                        }
                     }
-                    .disabled(draftSelectionID == nil)
-                    .accessibilityLabel("Confirmar categoría")
                 }
             }
         }
         .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
         .onAppear(perform: freezeLayoutIfNeeded)
         .onChange(of: categories.count) { _, _ in
             freezeLayoutIfNeeded()
@@ -114,7 +98,6 @@ struct MovementCategoryPickerSheet: View {
         let frequentIDs = Set(frozenFrequentCategories.map(\.id))
         frozenOtherCategories = categories.filter { !frequentIDs.contains($0.id) }
 
-        draftSelectionID = initialSelection?.id
         hasFrozenLayout = true
     }
 
@@ -157,86 +140,41 @@ struct MovementCategoryPickerSheet: View {
         return result
     }
 
-    private func applyDraftSelectionAndDismiss() {
-        guard let draftSelectionID else { return }
-        selection = categories.first { $0.id == draftSelectionID }
-        dismiss()
-    }
-
+    @ViewBuilder
     private var frequentSection: some View {
-        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.medium) {
-            FinanceGlassSectionHeader(
-                title: "Tus categorías",
-                systemImage: "star.fill",
-                subtitle: frequentSectionSubtitle
-            )
-
-            LazyVGrid(columns: gridColumns, spacing: 16) {
-                createCategoryCell
-
-                ForEach(frozenFrequentCategories, id: \.id) { category in
-                    categoryCell(category)
-                }
+        if !frozenFrequentCategories.isEmpty {
+            FinanceBlock("Las que más usas") {
+                grid(frozenFrequentCategories)
             }
-            .padding(FinanceGlassTokens.Spacing.medium)
-            .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.card)
         }
     }
 
     private var otherSection: some View {
-        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.medium) {
-            FinanceGlassSectionHeader(
-                title: "Todas las categorías",
-                systemImage: "square.grid.3x3.fill",
-                subtitle: "Elige entre el resto"
-            )
+        FinanceBlock(frozenFrequentCategories.isEmpty ? "Categorías" : "Las demás") {
+            grid(frozenOtherCategories)
+        }
+    }
 
-            LazyVGrid(columns: gridColumns, spacing: 16) {
-                ForEach(frozenOtherCategories, id: \.id) { category in
-                    categoryCell(category)
+    private func grid(_ categories: [MovementCategory]) -> some View {
+        LazyVGrid(columns: gridColumns, spacing: 16) {
+            ForEach(categories, id: \.id) { category in
+                Button {
+                    selection = category
+                    dismiss()
+                } label: {
+                    MovementCategoryPickerGridCell(
+                        title: category.name,
+                        systemImage: category.iconName,
+                        iconRaw: category.iconRaw,
+                        tint: category.color,
+                        isSelected: selection?.id == category.id
+                    )
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(category.name)
+                .accessibilityAddTraits(selection?.id == category.id ? .isSelected : [])
             }
-            .padding(FinanceGlassTokens.Spacing.medium)
-            .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.card)
         }
-    }
-
-    private var createCategoryCell: some View {
-        Button {
-            dismiss()
-            DispatchQueue.main.async {
-                onCreateCategory()
-            }
-        } label: {
-            MovementCategoryPickerGridCell(
-                title: "Crear",
-                systemImage: "plus",
-                iconRaw: nil,
-                tint: .financeAccent,
-                isSelected: false,
-                showsCreateStyle: true
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Crear categoría")
-    }
-
-    private func categoryCell(_ category: MovementCategory) -> some View {
-        Button {
-            draftSelectionID = category.id
-        } label: {
-            MovementCategoryPickerGridCell(
-                title: category.name,
-                systemImage: category.iconName,
-                iconRaw: category.iconRaw,
-                tint: category.color,
-                isSelected: draftSelectionID == category.id,
-                showsCreateStyle: false
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(category.name)
-        .accessibilityAddTraits(draftSelectionID == category.id ? .isSelected : [])
     }
 }
 
@@ -246,7 +184,6 @@ private struct MovementCategoryPickerGridCell: View {
     let iconRaw: String?
     let tint: Color
     let isSelected: Bool
-    let showsCreateStyle: Bool
 
     var body: some View {
         VStack(spacing: 8) {
@@ -259,23 +196,11 @@ private struct MovementCategoryPickerGridCell: View {
                     } else {
                         Image(systemName: systemImage)
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(showsCreateStyle ? Color.primary : Color.white)
+                            .foregroundStyle(.white)
                     }
                 }
                 .frame(width: 52, height: 52)
-                .background(
-                    showsCreateStyle
-                        ? Color.primary.opacity(0.08)
-                        : tint,
-                    in: Circle()
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            showsCreateStyle ? Color.primary.opacity(0.12) : Color.white.opacity(0.2),
-                            lineWidth: 1
-                        )
-                )
+                .background(tint, in: Circle())
 
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill")

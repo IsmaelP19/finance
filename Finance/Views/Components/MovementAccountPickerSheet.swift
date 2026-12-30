@@ -21,7 +21,7 @@ struct MovementAccountPickerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @Query(sort: \BankAccount.name) private var accounts: [BankAccount]
+    @Query(sort: [SortDescriptor(\BankAccount.name)]) private var accounts: [BankAccount]
     @Query private var recentMovements: [Movement]
 
     @Binding var selection: BankAccount?
@@ -31,8 +31,6 @@ struct MovementAccountPickerSheet: View {
     var allowsAllAccounts: Bool
     var allAccountsTitle: String
 
-    @State private var draftSelectionID: UUID?
-    @State private var draftSelectsAllAccounts = false
     @State private var frozenBankSections: [MovementAccountPickerBankSection] = []
     @State private var hasFrozenLayout = false
 
@@ -60,74 +58,72 @@ struct MovementAccountPickerSheet: View {
         })
     }
 
-    private var lookbackSubtitle: String {
-        Self.accountLookbackDays == 14
-            ? "Bancos ordenados por uso en las últimas 2 semanas"
-            : "Bancos ordenados por uso en el último mes"
-    }
-
     private var activeAccounts: [BankAccount] {
         accounts.filter(\.isActive)
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.large) {
-                    FinanceGlassSectionHeader(
-                        title: "Elige una cuenta",
-                        systemImage: "building.columns.fill",
-                        subtitle: lookbackSubtitle
-                    )
-
-                    if allowsAllAccounts {
-                        allAccountsRow
+            Form {
+                if allowsAllAccounts {
+                    Section {
+                        Button {
+                            select(nil)
+                        } label: {
+                            MovementAccountPickerRow(
+                                accountName: allAccountsTitle,
+                                accountType: nil,
+                                systemImage: "building.2",
+                                tint: .financeAccent,
+                                isSelected: selection == nil
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
-
-                    ForEach(frozenBankSections) { section in
-                        bankSection(section)
-                    }
+                    .financeGlassFormSection()
                 }
-                .padding(.horizontal, FinanceGlassTokens.Spacing.large)
-                .padding(.top, FinanceGlassTokens.Spacing.small)
-                .padding(.bottom, FinanceGlassTokens.Spacing.xLarge)
+
+                ForEach(frozenBankSections) { section in
+                    Section {
+                        ForEach(section.accounts, id: \.id) { account in
+                            Button {
+                                select(account)
+                            } label: {
+                                MovementAccountPickerRow(
+                                    accountName: account.name,
+                                    accountType: account.accountType.displayName,
+                                    systemImage: account.accountType.icon,
+                                    tint: account.accountType.color,
+                                    isSelected: selection?.id == account.id
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } header: {
+                        FinanceGlassSectionHeader(title: section.bankName)
+                    }
+                    .financeGlassFormSection()
+                }
             }
-            .financeGlassPageBackground()
+            .financeFormContainer()
             .navigationTitle(navigationTitle)
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Cerrar sin guardar")
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        applyDraftSelectionAndDismiss()
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .fontWeight(.semibold)
-                    }
-                    .disabled(!canConfirmSelection)
-                    .accessibilityLabel("Confirmar cuenta")
+                    FinanceCancelButton { dismiss() }
                 }
             }
         }
         .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
         .onAppear(perform: freezeLayoutIfNeeded)
         .onChange(of: accounts.count) { _, _ in
             freezeLayoutIfNeeded()
         }
     }
 
-    private var canConfirmSelection: Bool {
-        draftSelectsAllAccounts || draftSelectionID != nil
+    private func select(_ account: BankAccount?) {
+        selection = account
+        dismiss()
     }
 
     private func freezeLayoutIfNeeded() {
@@ -135,14 +131,6 @@ struct MovementAccountPickerSheet: View {
 
         let accountUsage = accountUsageCounts(from: recentMovements)
         frozenBankSections = buildFrozenBankSections(accountUsage: accountUsage)
-
-        if allowsAllAccounts, selection == nil {
-            draftSelectsAllAccounts = true
-            draftSelectionID = nil
-        } else {
-            draftSelectionID = selection?.id
-            draftSelectsAllAccounts = false
-        }
 
         hasFrozenLayout = true
     }
@@ -196,111 +184,44 @@ struct MovementAccountPickerSheet: View {
             .map(\.section)
     }
 
-    private func applyDraftSelectionAndDismiss() {
-        if draftSelectsAllAccounts {
-            selection = nil
-        } else if let draftSelectionID {
-            selection = activeAccounts.first { $0.id == draftSelectionID }
-        }
-        dismiss()
-    }
-
-    private var allAccountsRow: some View {
-        Button {
-            draftSelectsAllAccounts = true
-            draftSelectionID = nil
-        } label: {
-            MovementAccountPickerRow(
-                accountName: allAccountsTitle,
-                bankName: "Ver movimientos de todas las cuentas",
-                systemImage: "building.2",
-                tint: .financeAccent,
-                isSelected: draftSelectsAllAccounts
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(allAccountsTitle)
-        .accessibilityAddTraits(draftSelectsAllAccounts ? .isSelected : [])
-    }
-
-    private func bankSection(_ section: MovementAccountPickerBankSection) -> some View {
-        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.small) {
-            Text(section.bankName.uppercased())
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .tracking(0.6)
-                .padding(.horizontal, 4)
-
-            LazyVStack(spacing: 0) {
-                ForEach(section.accounts, id: \.id) { account in
-                    Button {
-                        draftSelectsAllAccounts = false
-                        draftSelectionID = account.id
-                    } label: {
-                        MovementAccountPickerRow(
-                            accountName: account.name,
-                            bankName: account.accountType.displayName,
-                            systemImage: account.accountType.icon,
-                            tint: account.accountType.color,
-                            isSelected: !draftSelectsAllAccounts && draftSelectionID == account.id
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(account.name), \(section.bankName)")
-                    .accessibilityAddTraits(
-                        !draftSelectsAllAccounts && draftSelectionID == account.id ? .isSelected : []
-                    )
-
-                    if account.id != section.accounts.last?.id {
-                        Divider()
-                            .padding(.leading, 52)
-                    }
-                }
-            }
-            .financeInsetCard(cornerRadius: FinanceGlassTokens.Radius.card)
-        }
-    }
 }
 
 private struct MovementAccountPickerRow: View {
     let accountName: String
-    let bankName: String
+    let accountType: String?
     let systemImage: String
     let tint: Color
     let isSelected: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: systemImage)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(tint, in: Circle())
+                .foregroundStyle(tint)
+                .frame(width: 28)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(accountName)
-                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(bankName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                // «Cuenta de ahorro» no necesita repetir debajo «Cuenta de ahorro».
+                if let accountType, accountType.localizedCaseInsensitiveCompare(accountName) != .orderedSame {
+                    Text(accountType)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer(minLength: 8)
 
             if isSelected {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title3)
+                Image(systemName: "checkmark")
+                    .fontWeight(.semibold)
                     .foregroundStyle(Color.financeAccent)
+                    .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, FinanceGlassTokens.Spacing.medium)
-        .padding(.vertical, FinanceGlassTokens.Spacing.small)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }

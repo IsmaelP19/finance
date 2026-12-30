@@ -8,58 +8,42 @@
 import SwiftUI
 
 /// Fila que muestra un resumen de una cuenta bancaria en la lista principal.
-/// Mantiene el lenguaje visual de las opciones de Ajustes.
 struct AccountRowView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
     let account: BankAccount
 
-    private var accent: Color { account.bank?.color ?? account.accountType.color }
-    private var iconName: String { account.bank?.iconName ?? account.accountType.icon }
-
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: iconName)
-                .font(.system(size: 20, weight: .semibold))
+            Image(systemName: account.bank?.iconName ?? account.accountType.icon)
+                .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .frame(width: 40, height: 40)
+                .background(
+                    account.bank?.color ?? account.accountType.color,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(account.name)
-                    .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-
                 Text(account.bankDisplayName)
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
-            .multilineTextAlignment(.leading)
+            .lineLimit(1)
 
             Spacer(minLength: 12)
 
             Text(account.balance.masked(hideBalances))
-                .font(.body.weight(.semibold))
+                .fontWeight(.medium)
+                .monospacedDigit()
                 .foregroundStyle(account.balance.isNegative ? .red : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+                .layoutPriority(1)
         }
-        .padding(.vertical, 13)
-        .padding(.horizontal, 16)
-        .background(rowBackground, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .contentShape(Rectangle())
+        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-    }
-
-    private var rowBackground: Color {
-        colorScheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.035)
     }
 }

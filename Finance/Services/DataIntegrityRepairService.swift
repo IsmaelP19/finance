@@ -11,7 +11,12 @@ import SQLite3
 enum DataIntegrityRepairService {
     nonisolated static func repairBeforeOpeningModelContainer() {
         guard let storeURL else { return }
+        repairStore(at: storeURL)
+    }
+
+    nonisolated static func repairStore(at storeURL: URL) {
         nullifyDanglingMovementAccountReferences(at: storeURL)
+        nullifyDanglingCategoryReferences(at: storeURL)
         backfillMissingArchivedAccountDates(at: storeURL)
     }
 
@@ -44,10 +49,35 @@ enum DataIntegrityRepairService {
         for column in ["ZACCOUNT", "ZDESTINATIONACCOUNT"] where movementColumns.contains(column) {
             nullifyDanglingReference(
                 column: column,
-                movementTable: movementTable,
-                accountTable: accountTable,
+                table: movementTable,
+                targetTable: accountTable,
                 in: database
             )
+        }
+    }
+
+    /// Una categoría borrada que siga enlazada desde un recurrente o un presupuesto
+    /// cierra la app nada más abrirla.
+    nonisolated private static func nullifyDanglingCategoryReferences(at storeURL: URL) {
+        guard FileManager.default.fileExists(atPath: storeURL.path) else { return }
+
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(storeURL.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            sqlite3_close(database)
+            return
+        }
+        defer { sqlite3_close(database) }
+
+        guard let database,
+              let categoryTable = findTable(namedLike: "MOVEMENTCATEGORY", in: database),
+              tableColumns(for: categoryTable, in: database).contains(where: { $0.uppercased() == "Z_PK" })
+        else { return }
+
+        for name in ["MOVEMENT", "RECURRINGMOVEMENT", "BUDGETITEM"] {
+            guard let table = findTable(namedLike: name, in: database),
+                  tableColumns(for: table, in: database).contains(where: { $0.uppercased() == "ZCATEGORY" })
+            else { continue }
+            nullifyDanglingReference(column: "ZCATEGORY", table: table, targetTable: categoryTable, in: database)
         }
     }
 
@@ -104,18 +134,18 @@ enum DataIntegrityRepairService {
 
     nonisolated private static func nullifyDanglingReference(
         column: String,
-        movementTable: String,
-        accountTable: String,
+        table: String,
+        targetTable: String,
         in database: OpaquePointer
     ) {
         let sql = """
-        UPDATE \(quotedIdentifier(movementTable))
+        UPDATE \(quotedIdentifier(table))
         SET \(quotedIdentifier(column)) = NULL
         WHERE \(quotedIdentifier(column)) IS NOT NULL
         AND NOT EXISTS (
             SELECT 1
-            FROM \(quotedIdentifier(accountTable))
-            WHERE \(quotedIdentifier(accountTable)).\(quotedIdentifier("Z_PK")) = \(quotedIdentifier(movementTable)).\(quotedIdentifier(column))
+            FROM \(quotedIdentifier(targetTable))
+            WHERE \(quotedIdentifier(targetTable)).\(quotedIdentifier("Z_PK")) = \(quotedIdentifier(table)).\(quotedIdentifier(column))
         )
         """
 
