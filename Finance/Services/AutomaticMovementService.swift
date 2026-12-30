@@ -1,18 +1,18 @@
 //
-//  AutomaticTransferService.swift
+//  AutomaticMovementService.swift
 //  Finance
 //
 
 import Foundation
 import SwiftData
 
-/// Anota las transferencias recurrentes que el usuario ya tiene programadas en su
-/// banco. La app no mueve dinero: solo refleja lo que hace el banco. iOS no asegura
+/// Anota los gastos, ingresos y transferencias recurrentes que el usuario ha marcado
+/// como automáticos, porque su banco ya los hace solos. La app no mueve dinero: solo refleja lo que hace el banco. iOS no asegura
 /// ejecutar código un día concreto, así que se anotan al abrir la app con la fecha
 /// que correspondía.
 @MainActor
-enum AutomaticTransferService {
-    /// Transferencia ya apuntada a mano que podría ser la misma que toca anotar.
+enum AutomaticMovementService {
+    /// Movimiento ya apuntado, a mano o desde Wallet, que podría ser el que toca anotar.
     struct PossibleDuplicate: Identifiable {
         let rule: RecurringMovement
         let dueDate: Date
@@ -26,14 +26,14 @@ enum AutomaticTransferService {
     struct Outcome {
         var registered: [Movement] = []
         var possibleDuplicates: [PossibleDuplicate] = []
-        /// Transferencias que no se pudieron anotar. Siguen pendientes.
+        /// Movimientos que no se pudieron anotar. Siguen pendientes.
         var failedConcepts: [String] = []
     }
 
-    /// Días de margen, antes y después, para reconocer una transferencia apuntada a mano.
+    /// Días de margen, antes y después, para reconocer un movimiento ya apuntado.
     static let duplicateToleranceDays = 4
 
-    static func registerDueTransfers(
+    static func registerDueMovements(
         currencyCode: String,
         in modelContext: ModelContext,
         now: Date = Date(),
@@ -47,13 +47,19 @@ enum AutomaticTransferService {
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? now
         var movements = try modelContext.fetch(FetchDescriptor<Movement>())
+        let debts = Dictionary(
+            try modelContext.fetch(FetchDescriptor<Debt>()).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         let due = rules.flatMap { rule -> [(rule: RecurringMovement, date: Date)] in
             let start = calendar.startOfDay(for: rule.autoRegisterFrom ?? today)
             guard start < tomorrow else { return [] }
             return RecurringMovementService.dueDates(
                 of: rule, in: DateInterval(start: start, end: tomorrow), calendar: calendar
-            ).map { (rule, $0) }
+            )
+            .filter { !isFinalInstallment(of: rule, dueDate: $0, debts: debts, calendar: calendar) }
+            .map { (rule, $0) }
         }.sorted { $0.date < $1.date }
 
         for (rule, dueDate) in due {
@@ -63,7 +69,7 @@ enum AutomaticTransferService {
                 continue
             }
 
-            if let match = matchingManualTransfer(
+            if let match = matchingMovement(
                 for: rule, dueDate: dueDate, in: movements,
                 excluding: Set(outcome.possibleDuplicates.map(\.movement.id)), calendar: calendar
             ) {
@@ -84,7 +90,7 @@ enum AutomaticTransferService {
                 modelContext.rollback()
                 outcome.failedConcepts.append(rule.concept)
                 CrashReportService.shared.recordDiagnosticEvent(
-                    "AutomaticTransferService.register failed error=\(error.localizedDescription)"
+                    "AutomaticMovementService.register failed error=\(error.localizedDescription)"
                 )
             }
         }
@@ -113,13 +119,14 @@ enum AutomaticTransferService {
         )
     }
 
-    /// La transferencia apuntada a mano pasa a ser la de esa fecha. No cambia saldos.
+    /// El movimiento ya apuntado pasa a ser el de esa fecha. No cambia saldos.
     static func link(
         _ duplicate: PossibleDuplicate,
         in modelContext: ModelContext,
         calendar: Calendar = RecurringMovementService.recurrenceCalendar
     ) throws {
         duplicate.movement.recurringRuleId = duplicate.rule.id
+        duplicate.movement.debtId = duplicate.rule.debtId
         duplicate.movement.recurringScheduledAt = calendar.startOfDay(for: duplicate.dueDate)
         duplicate.movement.updatedAt = Date()
         duplicate.rule.updatedAt = Date()
@@ -138,7 +145,18 @@ enum AutomaticTransferService {
         try modelContext.save()
     }
 
-    private static func matchingManualTransfer(
+    /// La última cuota puede llevar otro importe, así que la confirma el usuario.
+    private static func isFinalInstallment(
+        of rule: RecurringMovement,
+        dueDate: Date,
+        debts: [UUID: Debt],
+        calendar: Calendar
+    ) -> Bool {
+        guard let debtID = rule.debtId, let debt = debts[debtID] else { return false }
+        return calendar.compare(dueDate, to: debt.finalPaymentDate, toGranularity: .month) != .orderedAscending
+    }
+
+    private static func matchingMovement(
         for rule: RecurringMovement,
         dueDate: Date,
         in movements: [Movement],
@@ -152,11 +170,13 @@ enum AutomaticTransferService {
         }
         return movements
             .filter {
-                $0.type == .transfer
+                $0.type == rule.type
                     && $0.recurringRuleId == nil
+                    && $0.debtId == nil
+                    && $0.reimbursementForId == nil
                     && $0.amount == rule.amount
                     && $0.account?.id == rule.account?.id
-                    && $0.destinationAccount?.id == rule.destinationAccount?.id
+                    && (rule.type != .transfer || $0.destinationAccount?.id == rule.destinationAccount?.id)
                     && !excludedIDs.contains($0.id)
                     && distance($0) <= duplicateToleranceDays
             }

@@ -652,7 +652,7 @@ struct MovementsView: View {
                     reloadMovements()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AutomaticTransferSync.didChangeMovements)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: AutomaticMovementSync.didChangeMovements)) { _ in
                 if hasAppeared { reloadMovements(refreshAvailableYears: true) }
             }
             .onChange(of: accounts.map(\.isArchived)) { _, _ in
@@ -808,10 +808,8 @@ struct MovementsView: View {
                         pausePendingRecurring(pending)
                     }
                 }
-                if pending.rule.type == .transfer {
-                    Button(pending.rule.registersAutomatically ? "Confirmarla a mano" : "Anotarla automáticamente") {
-                        toggleAutomaticTransfer(pending)
-                    }
+                Button(pending.rule.automaticToggleTitle) {
+                    toggleAutomaticRegistration(pending)
                 }
                 Button("Finalizar recurrencia", role: .destructive) {
                     endPendingRecurring(pending)
@@ -1749,15 +1747,15 @@ struct MovementsView: View {
         }
     }
 
-    private func toggleAutomaticTransfer(_ pending: PendingRecurringMovement) {
+    private func toggleAutomaticRegistration(_ pending: PendingRecurringMovement) {
         do {
-            try AutomaticTransferService.setAutomatic(
+            try AutomaticMovementService.setAutomatic(
                 !pending.rule.registersAutomatically, for: pending.rule, from: pending.dueDate, in: modelContext
             )
             HapticFeedback.success()
         } catch {
             modelContext.rollback()
-            pendingAlertMessage = "No se pudo cambiar la transferencia: \(error.localizedDescription)"
+            pendingAlertMessage = "No se pudo cambiar el registro automático: \(error.localizedDescription)"
             showingPendingAlert = true
         }
     }
@@ -2525,7 +2523,7 @@ private struct PendingRecurringMovementRowView: View {
     }
 
     private var statusTitle: String {
-        if pending.isScheduledAutomatically { return "Automática" }
+        if pending.isScheduledAutomatically { return "Automático" }
         switch pending.status {
         case .overdue:
             return "Vencido"

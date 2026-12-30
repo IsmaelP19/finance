@@ -144,8 +144,10 @@ private extension RecurringMovementDTO {
         categoryId: UUID?,
         debtId: UUID?,
         destinationAccountId: UUID?,
-        autoRegisterFrom: Date?
+        autoRegisterFrom: Date?,
+        isSubscription: Bool
     ) {
+        self.isSubscription = isSubscription
         self.destinationAccountId = destinationAccountId
         self.autoRegisterFrom = autoRegisterFrom
         self.id = id
@@ -409,6 +411,7 @@ enum DataExportService {
         let debtId: UUID?
         let destinationAccountId: UUID?
         let autoRegisterFrom: Date?
+        let isSubscription: Bool
     }
 
     private struct RawBudgetItem: Sendable {
@@ -628,7 +631,8 @@ enum DataExportService {
                     categoryId: $0.category?.id,
                     debtId: $0.debtId,
                     destinationAccountId: $0.destinationAccount?.id,
-                    autoRegisterFrom: $0.autoRegisterFrom
+                    autoRegisterFrom: $0.autoRegisterFrom,
+                    isSubscription: $0.isSubscription
                 )
             },
             budgets: snapshot.budgets.map {
@@ -755,6 +759,7 @@ enum DataExportService {
             hasher.combine(recurring.debtId)
             hasher.combine(recurring.destinationAccountId)
             hasher.combine(recurring.autoRegisterFrom)
+            hasher.combine(recurring.isSubscription)
         }
 
         let budgets = raw.budgets.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -841,7 +846,7 @@ enum DataExportService {
 
     private nonisolated static func makeExportData(from raw: RawExportSnapshot) -> ExportData {
         ExportData(
-            version: 10,
+            version: 11,
             exportDate: Date(),
             banks: raw.banks.sorted { $0.id.uuidString < $1.id.uuidString }.map {
                 BankDTO(id: $0.id, name: $0.name, icon: $0.icon, color: $0.color, createdAt: $0.createdAt)
@@ -918,7 +923,8 @@ enum DataExportService {
                     categoryId: $0.categoryId,
                     debtId: $0.debtId,
                     destinationAccountId: $0.destinationAccountId,
-                    autoRegisterFrom: $0.autoRegisterFrom
+                    autoRegisterFrom: $0.autoRegisterFrom,
+                    isSubscription: $0.isSubscription
                 )
             },
             budgets: raw.budgets.sorted { $0.id.uuidString < $1.id.uuidString }.map {

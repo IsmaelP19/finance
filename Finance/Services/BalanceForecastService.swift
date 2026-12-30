@@ -38,8 +38,6 @@ struct BalanceForecast: Identifiable, Equatable {
 
 enum BalanceForecastService {
     static let horizonDays = 30
-    /// Evita que un cargo de fin de mes sin confirmar desaparezca el día 1.
-    private static let overdueLookbackDays = 7
 
     /// Una tarjeta en negativo es normal y una inversión no paga recibos.
     static func supports(_ account: BankAccount) -> Bool {
@@ -60,7 +58,6 @@ enum BalanceForecastService {
             confirmedMovements: confirmedMovements,
             now: now,
             horizonDays: horizonDays + 1,
-            lookbackDays: overdueLookbackDays,
             calendar: calendar
         )
 

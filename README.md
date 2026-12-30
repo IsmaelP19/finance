@@ -44,9 +44,10 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Lista de reembolsos pendientes desde Inicio
 
 - Recurrentes
-  - Crear ingresos, gastos y transferencias recurrentes (semanal, mensual o anual)
+  - Crear ingresos, gastos y transferencias recurrentes (semanal, mensual, bimestral, trimestral, semestral o anual)
   - Confirmacion manual de ocurrencias para impactar saldo
-  - Transferencias con registro automatico opcional: se anotan al abrir la app, con su fecha, y avisan si parecen duplicadas
+  - Registro automatico opcional en cada recurrente: se anota al abrir la app, con su fecha, y pregunta si parece duplicado. La ultima cuota de una deuda se confirma siempre a mano
+  - Los vencidos sin confirmar siguen pendientes 30 dias
   - Gestion visual en calendario con estados (vencido, hoy, pendiente, confirmado)
   - Avisos locales agrupados por dia, con antelacion y hora configurables
 
@@ -54,6 +55,11 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Saldo previsto por cuenta a 30 dias, contando solo lo recurrente
   - Tarjeta en Inicio con lo que falta y antes de que dia, solo si alguna cuenta no llega
   - Aviso local opcional 3 dias antes
+
+- Suscripciones
+  - Marcar gastos recurrentes como suscripcion y ver su coste comparable al mes y al ano (en las compartidas, solo tu parte)
+  - Historial de pagos con las subidas de precio, y aviso si una parece duplicada
+  - Aviso local opcional 7 dias antes de renovar las anuales
 
 - Presupuesto mensual
   - Presupuesto unico con distribucion por categorias
@@ -138,8 +144,9 @@ Finance/
       BudgetService.swift
       DebtCalculator.swift
       DebtService.swift
-      AutomaticTransferService.swift
+      AutomaticMovementService.swift
       BalanceForecastService.swift
+      SubscriptionService.swift
       MonthlyWrappedService.swift
       ...
     Intents/
@@ -198,7 +205,7 @@ La primera versión de `release/1` se creó desde `develop`. Para publicar las s
 
 1. Confirmar y publicar los cambios en `develop`.
 2. Aplicar en `release/1` los commits deseados de `develop` mediante `git cherry-pick` y hacer push de `release/1`.
-3. Esperar a que terminen los jobs `build` y `deploy` del workflow **Publicar en SideStore**. Cada push a una rama `release/*` genera una nueva versión en la fuente.
+3. Esperar a que terminen los jobs `build` y `deploy` del workflow **Publicar en SideStore**. Cada push a una rama `release/*` genera una nueva versión en la fuente. Si GitHub no asigna una máquina a tiempo, el workflow **Reintentar publicación** lo relanza 15 minutos después de cada fallo, hasta 8 intentos en total, mientras ese commit siga siendo el último de la rama. Los fallos de compilación no se reintentan.
 
 El workflow archiva Finance para dispositivo sin firma de distribución, incluye `FinanceWidgetExtension.appex` en `Payload/Finance.app`, genera `Finance.ipa`, lo publica como asset de una GitHub Release y actualiza el JSON en GitHub Pages. Guarda también el JSON junto al IPA en la Release para conservar el historial de versiones. Usa `AppVersion.current` como base y asigna al IPA una versión mayor que la última publicada; también actualiza la versión visible de Ajustes dentro de esa compilación. El build cambia con cada nuevo push. Se conserva el bundle ID `com.getincouch.Finance`.
 

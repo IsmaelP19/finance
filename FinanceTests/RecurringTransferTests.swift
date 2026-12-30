@@ -76,7 +76,7 @@ struct RecurringTransferTests {
         #expect(duplicate.movement.id == manual.id)
         #expect(store.source.balance == 1000)
 
-        try AutomaticTransferService.link(duplicate, in: store.context)
+        try AutomaticMovementService.link(duplicate, in: store.context)
         let after = try register(store, now: day(2027, 1, 15))
         #expect(after.registered.isEmpty && after.possibleDuplicates.isEmpty)
         #expect(store.source.balance == 1000)
@@ -237,7 +237,7 @@ struct RecurringTransferTests {
     @Test func shortfallReminderFiresThreeDaysBeforeAndHidesAmounts() throws {
         let store = try makeStore()
         let forecasts = forecast(store, [expense("Seguro", 200, on: day(2027, 1, 8), store)])
-        func reminders(at now: Date) -> [BalanceShortfallReminderService.Reminder] {
+        func reminders(at now: Date) -> [CalendarReminder] {
             BalanceShortfallReminderService.reminders(
                 for: forecasts, hour: 9, minute: 0, showsAmounts: false, currencyCode: "EUR",
                 now: now, calendar: calendar
@@ -289,8 +289,8 @@ struct RecurringTransferTests {
         return Store(context: context, source: source, destination: destination, rule: rule)
     }
 
-    private func register(_ store: Store, now: Date) throws -> AutomaticTransferService.Outcome {
-        try AutomaticTransferService.registerDueTransfers(
+    private func register(_ store: Store, now: Date) throws -> AutomaticMovementService.Outcome {
+        try AutomaticMovementService.registerDueMovements(
             currencyCode: "EUR", in: store.context, now: now, calendar: calendar
         )
     }

@@ -1,0 +1,55 @@
+name: Reintentar publicación
+
+# Solo relanza la publicación cuando GitHub no llegó a asignar una máquina.
+# Los eventos workflow_run usan la versión de este archivo en la rama por defecto.
+on:
+  workflow_run:
+    workflows: ['Publicar en SideStore']
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.run_attempt < 8
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Relanzar si no hubo máquina
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          unassigned=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length')
+          if [ "$unassigned" -eq 0 ]; then
+            echo "El fallo no es por falta de máquina: no se reintenta."
+            exit 0
+          fi
+
+          sleep 900
+
+          # Tras la espera: no publicar un commit antiguo ni pisar un reintento manual.
+          latest=$(gh api "repos/$REPO/git/ref/heads/$HEAD_BRANCH" --jq .object.sha)
+          if [ "$latest" != "$HEAD_SHA" ]; then
+            echo "La rama ya tiene un commit más reciente: no se reintenta."
+            exit 0
+          fi
+          current=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '"\(.run_attempt) \(.status)"')
+          if [ "$current" != "$RUN_ATTEMPT completed" ]; then
+            echo "La publicación ya se ha relanzado."
+            exit 0
+          fi
+
+          gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "Publicación relanzada tras el intento $RUN_ATTEMPT."

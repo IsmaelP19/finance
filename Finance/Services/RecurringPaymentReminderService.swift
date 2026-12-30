@@ -94,8 +94,9 @@ enum RecurringPaymentReminderService {
             horizonDays: horizonDays + leadDays,
             calendar: calendar
         )
-        // Las transferencias automáticas no necesitan que el usuario haga nada.
-        .filter { $0.rule.type != .income && !$0.rule.registersAutomatically }
+        // Una transferencia automática no requiere nada; de un pago automático sí se
+        // avisa, porque sale dinero.
+        .filter { $0.rule.type == .expense || ($0.rule.type == .transfer && !$0.rule.registersAutomatically) }
         .map {
             RecurringPaymentOccurrence(
                 ruleID: $0.rule.id,

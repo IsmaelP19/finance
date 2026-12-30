@@ -47,7 +47,9 @@ struct PendingRecurringMovement: Identifiable {
 
     /// Se anotará sola al llegar el día: no requiere nada del usuario.
     var isScheduledAutomatically: Bool {
-        rule.registersAutomatically && status == .upcoming
+        status == .upcoming && rule.registersAutomatically(
+            on: dueDate, calendar: RecurringMovementService.recurrenceCalendar
+        )
     }
 }
 
@@ -93,6 +95,10 @@ enum RecurringMovementServiceError: LocalizedError {
 }
 
 enum RecurringMovementService {
+    /// Días que un vencido sigue pendiente. Sin este margen, un cargo de fin de mes
+    /// sin confirmar desaparecería el día 1.
+    static let overdueLookbackDays = 30
+
     private struct OccurrenceKey: Hashable {
         let ruleID: UUID
         let date: Date
@@ -133,7 +139,7 @@ enum RecurringMovementService {
         confirmedMovements: [Movement],
         now: Date = Date(),
         horizonDays: Int = 90,
-        lookbackDays: Int = 0,
+        lookbackDays: Int = overdueLookbackDays,
         calendar: Calendar = recurrenceCalendar
     ) -> [PendingRecurringMovement] {
         let today = calendar.startOfDay(for: now)
@@ -258,19 +264,15 @@ enum RecurringMovementService {
     ) -> Int {
         let estimatedIndex: Int
 
-        switch frequency {
-        case .weekly:
+        if let monthInterval = frequency.monthInterval {
+            let start = calendar.dateComponents([.year, .month], from: startDate)
+            let target = calendar.dateComponents([.year, .month], from: date)
+            let months = ((target.year ?? 0) - (start.year ?? 0)) * 12
+                + (target.month ?? 0) - (start.month ?? 0)
+            estimatedIndex = months / monthInterval
+        } else {
             let days = calendar.dateComponents([.day], from: startDate, to: date).day ?? 0
             estimatedIndex = days / 7
-        case .monthly:
-            let startComponents = calendar.dateComponents([.year, .month], from: startDate)
-            let targetComponents = calendar.dateComponents([.year, .month], from: date)
-            estimatedIndex =
-                ((targetComponents.year ?? startComponents.year ?? 0) - (startComponents.year ?? 0)) * 12
-                + (targetComponents.month ?? startComponents.month ?? 0) - (startComponents.month ?? 0)
-        case .yearly:
-            estimatedIndex =
-                (calendar.component(.year, from: date) - calendar.component(.year, from: startDate))
         }
 
         var index = max(estimatedIndex, 0)
@@ -327,30 +329,18 @@ enum RecurringMovementService {
     ) -> Date? {
         guard index >= 0 else { return nil }
 
-        switch frequency {
-        case .weekly:
+        guard let monthInterval = frequency.monthInterval else {
             return calendar.date(byAdding: .day, value: index * 7, to: startDate)
-        case .monthly:
-            guard let targetMonth = calendar.date(byAdding: .month, value: index, to: startDate) else {
-                return nil
-            }
-            return anchoredDate(
-                in: targetMonth,
-                month: calendar.component(.month, from: targetMonth),
-                day: anchorDay,
-                calendar: calendar
-            )
-        case .yearly:
-            guard let targetYear = calendar.date(byAdding: .year, value: index, to: startDate) else {
-                return nil
-            }
-            return anchoredDate(
-                in: targetYear,
-                month: calendar.component(.month, from: startDate),
-                day: anchorDay,
-                calendar: calendar
-            )
         }
+        guard let targetMonth = calendar.date(byAdding: .month, value: index * monthInterval, to: startDate) else {
+            return nil
+        }
+        return anchoredDate(
+            in: targetMonth,
+            month: calendar.component(.month, from: targetMonth),
+            day: anchorDay,
+            calendar: calendar
+        )
     }
 
     private static func anchoredDate(
@@ -690,7 +680,8 @@ enum RecurringMovementService {
             skippedOccurrenceDates: previousSkippedDates.filter {
                 calendar.startOfDay(for: $0) >= boundary
             },
-            autoRegisterFrom: rule.autoRegisterFrom
+            autoRegisterFrom: rule.autoRegisterFrom,
+            isSubscription: rule.isSubscription
         )
 
         futureRule.debtId = rule.debtId
