@@ -67,6 +67,8 @@ struct AccountDetailView: View {
                 .financeGlassClearListRow()
             }
 
+            AccountBalanceForecastSection(account: account)
+
             // Notas
             if !account.notes.isEmpty {
                 Section {

@@ -185,6 +185,7 @@ struct ChartsView: View {
                         patrimonyHeroCard(data: data)
 
                         VStack(spacing: 12) {
+                            BalanceShortfallBanner()
                             if !uncategorizedExpenses.isEmpty {
                                 UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count)
                             }

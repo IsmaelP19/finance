@@ -44,10 +44,16 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Lista de reembolsos pendientes desde Inicio
 
 - Recurrentes
-  - Crear ingresos/gastos recurrentes (semanal, mensual o anual)
+  - Crear ingresos, gastos y transferencias recurrentes (semanal, mensual o anual)
   - Confirmacion manual de ocurrencias para impactar saldo
+  - Transferencias con registro automatico opcional: se anotan al abrir la app, con su fecha, y avisan si parecen duplicadas
   - Gestion visual en calendario con estados (vencido, hoy, pendiente, confirmado)
   - Avisos locales agrupados por dia, con antelacion y hora configurables
+
+- Prevision de saldo
+  - Saldo previsto por cuenta a 30 dias, contando solo lo recurrente
+  - Tarjeta en Inicio con lo que falta y antes de que dia, solo si alguna cuenta no llega
+  - Aviso local opcional 3 dias antes
 
 - Presupuesto mensual
   - Presupuesto unico con distribucion por categorias
@@ -132,6 +138,8 @@ Finance/
       BudgetService.swift
       DebtCalculator.swift
       DebtService.swift
+      AutomaticTransferService.swift
+      BalanceForecastService.swift
       MonthlyWrappedService.swift
       ...
     Intents/

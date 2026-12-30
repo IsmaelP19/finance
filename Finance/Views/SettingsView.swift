@@ -26,6 +26,7 @@ struct SettingsView: View {
     @AppStorage("investmentReminderHour") private var investmentReminderHour = 21
     @AppStorage("investmentReminderMinute") private var investmentReminderMinute = 0
     @AppStorage(RecurringPaymentReminderSettings.enabledStorageKey) private var recurringReminderEnabled = false
+    @AppStorage(BalanceShortfallReminderService.enabledStorageKey) private var shortfallReminderEnabled = false
     @AppStorage(RecurringPaymentReminderSettings.leadDaysStorageKey) private var recurringReminderLeadDays = RecurringPaymentReminderSettings.defaultLeadDays
     @AppStorage(RecurringPaymentReminderSettings.hourStorageKey) private var recurringReminderHour = RecurringPaymentReminderSettings.defaultHour
     @AppStorage(RecurringPaymentReminderSettings.minuteStorageKey) private var recurringReminderMinute = RecurringPaymentReminderSettings.defaultMinute
@@ -224,6 +225,8 @@ struct SettingsView: View {
 
                     recurringReminderPanel
 
+                    shortfallReminderPanel
+
                     SettingsPanel(title: "Recordatorio inversión", subtitle: "Aviso de mercado", systemImage: "chart.line.uptrend.xyaxis") {
                         Toggle(isOn: $investmentReminderEnabled) {
                             SettingsControlLabel(title: "Recordatorio diario", subtitle: "De lunes a viernes", systemImage: "bell")
@@ -362,7 +365,7 @@ struct SettingsView: View {
             updateInvestmentReminderSchedule()
             updateAutoBackupSchedule()
         }
-        .task(id: recurringReminderEnabled) {
+        .task(id: [recurringReminderEnabled, shortfallReminderEnabled]) {
             await refreshNotificationPermission()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -441,16 +444,7 @@ struct SettingsView: View {
             }
 
             if recurringReminderEnabled && notificationsDenied {
-                SettingsFootnote("Las notificaciones de Finance están desactivadas en iOS, así que no recibirás estos avisos.")
-
-                Button {
-                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                        openURL(url)
-                    }
-                } label: {
-                    SettingsActionLabel(title: "Abrir ajustes de iOS", systemImage: "gear")
-                }
-                .buttonStyle(.plain)
+                notificationsDeniedNotice
             }
 
             SettingsDivider()
@@ -472,6 +466,7 @@ struct SettingsView: View {
                     .pickerStyle(.menu)
                     .fixedSize()
                 }
+                .disabled(!recurringReminderEnabled)
 
                 SettingsDivider()
 
@@ -494,28 +489,62 @@ struct SettingsView: View {
                 ) {
                     SettingsControlLabel(title: "Hora", subtitle: "Hora de los avisos", systemImage: "clock")
                 }
+                .disabled(!usesSharedReminderSettings)
 
                 SettingsDivider()
 
                 Toggle(isOn: $recurringReminderSameDay) {
                     SettingsControlLabel(title: "Avisar también el mismo día", subtitle: "Segundo aviso si sigue pendiente", systemImage: "bell.badge")
                 }
-                .disabled(recurringReminderLeadDays == 0)
+                .disabled(!recurringReminderEnabled || recurringReminderLeadDays == 0)
 
                 SettingsDivider()
 
                 Toggle(isOn: $recurringReminderShowAmounts) {
                     SettingsControlLabel(title: "Mostrar importes", subtitle: "Visibles en la pantalla bloqueada", systemImage: "eurosign")
                 }
+                .disabled(!usesSharedReminderSettings)
             }
-            .disabled(!recurringReminderEnabled)
 
             SettingsFootnote("Los importes no se incluyen mientras tengas los saldos ocultos.")
         }
     }
 
+    @ViewBuilder
+    private var notificationsDeniedNotice: some View {
+        SettingsFootnote("Las notificaciones de Finance están desactivadas en iOS, así que no recibirás estos avisos.")
+
+        Button {
+            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                openURL(url)
+            }
+        } label: {
+            SettingsActionLabel(title: "Abrir ajustes de iOS", systemImage: "gear")
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// La hora y los importes valen para los avisos de pagos y para el de saldo.
+    private var usesSharedReminderSettings: Bool {
+        recurringReminderEnabled || shortfallReminderEnabled
+    }
+
+    private var shortfallReminderPanel: some View {
+        SettingsPanel(title: "Previsión de saldo", subtitle: "Cuentas que no llegan a sus pagos", systemImage: "chart.line.downtrend.xyaxis") {
+            Toggle(isOn: $shortfallReminderEnabled) {
+                SettingsControlLabel(title: "Avisar si una cuenta no llega", subtitle: "3 días antes de quedarse corta", systemImage: "bell")
+            }
+
+            if shortfallReminderEnabled && notificationsDenied {
+                notificationsDeniedNotice
+            }
+
+            SettingsFootnote("Solo cuenta los movimientos recurrentes. Usa la hora y la opción de mostrar importes de los avisos de pagos recurrentes.")
+        }
+    }
+
     private func refreshNotificationPermission() async {
-        guard recurringReminderEnabled else { return }
+        guard recurringReminderEnabled || shortfallReminderEnabled else { return }
         notificationsDenied = await RecurringPaymentReminderService.requestAuthorizationIfNeeded() == .denied
     }
 

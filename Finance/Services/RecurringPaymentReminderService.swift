@@ -44,6 +44,7 @@ struct RecurringPaymentOccurrence: Equatable {
     let concept: String
     let amount: Decimal
     let dueDay: Date
+    var isTransfer = false
 }
 
 /// Notificación planificada. Agrupa todos los pagos de un mismo día.
@@ -93,13 +94,15 @@ enum RecurringPaymentReminderService {
             horizonDays: horizonDays + leadDays,
             calendar: calendar
         )
-        .filter { $0.rule.type == .expense }
+        // Las transferencias automáticas no necesitan que el usuario haga nada.
+        .filter { $0.rule.type != .income && !$0.rule.registersAutomatically }
         .map {
             RecurringPaymentOccurrence(
                 ruleID: $0.rule.id,
                 concept: $0.rule.concept,
                 amount: $0.rule.amount,
-                dueDay: calendar.startOfDay(for: $0.dueDate)
+                dueDay: calendar.startOfDay(for: $0.dueDate),
+                isTransfer: $0.rule.type == .transfer
             )
         }
         .sorted {
@@ -133,7 +136,7 @@ enum RecurringPaymentReminderService {
                     kind: kind,
                     dayKey: key,
                     fireDate: date,
-                    title: title(count: dayPayments.count, leadDays: leadDays),
+                    title: title(for: dayPayments, leadDays: leadDays),
                     body: body(for: dayPayments, showsAmounts: settings.showsAmounts, currencyCode: currencyCode),
                     occurrenceKeys: dayPayments.map { occurrenceKey(for: $0, calendar: calendar) }
                 ))
@@ -209,8 +212,16 @@ enum RecurringPaymentReminderService {
         return calendar.date(bySettingHour: settings.hour, minute: settings.minute, second: 0, of: day)
     }
 
-    private static func title(count: Int, leadDays: Int) -> String {
-        let payments = count == 1 ? "1 pago" : "\(count) pagos"
+    private static func title(for items: [RecurringPaymentOccurrence], leadDays: Int) -> String {
+        let count = items.count
+        let transferCount = items.filter(\.isTransfer).count
+        let noun: String
+        switch transferCount {
+        case 0: noun = count == 1 ? "pago" : "pagos"
+        case count: noun = count == 1 ? "transferencia" : "transferencias"
+        default: noun = "movimientos"
+        }
+        let payments = "\(count) \(noun)"
         switch leadDays {
         case 0: return "Hoy tienes \(payments)"
         case 1: return "Mañana tienes \(payments)"

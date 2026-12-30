@@ -28,7 +28,8 @@ enum AccountDeletionService {
         let accountIDs = Set(accounts.map(\.id))
         let now = Date()
 
-        for recurring in recurringMovements where recurring.account.map({ accountIDs.contains($0.id) }) == true {
+        for recurring in recurringMovements
+        where [recurring.account, recurring.destinationAccount].contains(where: { $0.map { accountIDs.contains($0.id) } == true }) {
             recurring.isActive = false
             recurring.updatedAt = now
         }
