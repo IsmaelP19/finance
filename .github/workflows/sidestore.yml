@@ -11,7 +11,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # Intel: mismo Xcode que macos-26, con menos falta de máquinas que en ARM.
+    # https://github.com/actions/runner-images/issues/15291
+    runs-on: macos-26-intel
     permissions:
       contents: write
     steps:

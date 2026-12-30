@@ -198,7 +198,7 @@ La primera versión de `release/1` se creó desde `develop`. Para publicar las s
 
 1. Confirmar y publicar los cambios en `develop`.
 2. Aplicar en `release/1` los commits deseados de `develop` mediante `git cherry-pick` y hacer push de `release/1`.
-3. Esperar a que terminen los jobs `build` y `deploy` del workflow **Publicar en SideStore**. Cada push a una rama `release/*` genera una nueva versión en la fuente.
+3. Esperar a que terminen los jobs `build` y `deploy` del workflow **Publicar en SideStore**. Cada push a una rama `release/*` genera una nueva versión en la fuente. Si GitHub no asigna una máquina a tiempo, el workflow **Reintentar publicación** lo relanza 15 minutos después de cada fallo, hasta 8 intentos en total, mientras ese commit siga siendo el último de la rama. Los fallos de compilación no se reintentan.
 
 El workflow archiva Finance para dispositivo sin firma de distribución, incluye `FinanceWidgetExtension.appex` en `Payload/Finance.app`, genera `Finance.ipa`, lo publica como asset de una GitHub Release y actualiza el JSON en GitHub Pages. Guarda también el JSON junto al IPA en la Release para conservar el historial de versiones. Usa `AppVersion.current` como base y asigna al IPA una versión mayor que la última publicada; también actualiza la versión visible de Ajustes dentro de esa compilación. El build cambia con cada nuevo push. Se conserva el bundle ID `com.getincouch.Finance`.
 
