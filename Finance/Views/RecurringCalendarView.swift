@@ -142,6 +142,9 @@ private final class RecurringOccurrenceIndexCache {
 }
 
 struct RecurringCalendarView: View {
+    /// Día solicitado desde un aviso; se consume al mostrarlo.
+    @Binding var navigationDate: Date?
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
@@ -382,6 +385,14 @@ struct RecurringCalendarView: View {
         return map
     }
 
+    private func showDay(_ date: Date) {
+        let day = recurringCalendar.startOfDay(for: date)
+        let month = monthStart(for: day)
+        selectedDate = day
+        visibleMonthDate = month
+        setCalendarHeightMonthDate(month)
+    }
+
     private func monthStart(for date: Date) -> Date {
         recurringCalendar.date(
             from: recurringCalendar.dateComponents([.year, .month], from: date)
@@ -439,9 +450,18 @@ struct RecurringCalendarView: View {
             .onAppear {
                 invalidateOccurrenceCache()
                 refreshOccurrenceIndexIfNeeded()
+                if let navigationDate {
+                    selectedDate = recurringCalendar.startOfDay(for: navigationDate)
+                    self.navigationDate = nil
+                }
                 let initialMonth = monthStart(for: selectedDate)
                 visibleMonthDate = initialMonth
                 setCalendarHeightMonthDate(initialMonth)
+            }
+            .onChange(of: navigationDate) { _, newValue in
+                guard let newValue else { return }
+                navigationDate = nil
+                showDay(newValue)
             }
             .onChange(of: selectedDate) { _, newValue in
                 let newMonthStart = monthStart(for: newValue)
@@ -518,11 +538,7 @@ struct RecurringCalendarView: View {
 
                     if shouldShowTodayShortcut {
                         RecurringCalendarTodayButton {
-                            let today = recurringCalendar.startOfDay(for: Date())
-                            let todayMonth = monthStart(for: today)
-                            selectedDate = today
-                            visibleMonthDate = todayMonth
-                            setCalendarHeightMonthDate(todayMonth)
+                            showDay(Date())
                         }
                     }
                 }
@@ -1672,7 +1688,7 @@ private struct RecurringCalendarRow: View {
 }
 
 #Preview {
-    RecurringCalendarView()
+    RecurringCalendarView(navigationDate: .constant(nil))
         .modelContainer(
             for: [
                 Bank.self,

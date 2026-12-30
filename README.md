@@ -47,6 +47,7 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Crear ingresos/gastos recurrentes (semanal, mensual o anual)
   - Confirmacion manual de ocurrencias para impactar saldo
   - Gestion visual en calendario con estados (vencido, hoy, pendiente, confirmado)
+  - Avisos locales agrupados por dia, con antelacion y hora configurables
 
 - Presupuesto mensual
   - Presupuesto unico con distribucion por categorias

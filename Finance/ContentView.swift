@@ -63,6 +63,7 @@ struct ContentView: View {
     @State private var showingCrashReportAlert = false
     @State private var selectedTab: FinanceTab = .home
     @State private var categoryMovementNavigationRequest: CategoryMovementNavigationRequest?
+    @State private var calendarNavigationDate: Date?
 
     private var crashReportAlertMessage: String {
         guard let pendingCrashReport else { return "" }
@@ -99,7 +100,7 @@ struct ContentView: View {
                 .tag(FinanceTab.movements)
                 .badge(pendingRecurringCount > 0 ? Text("\(pendingRecurringCount)") : nil)
 
-            RecurringCalendarView()
+            RecurringCalendarView(navigationDate: $calendarNavigationDate)
                 .tabItem {
                     Label("Calendario", systemImage: "calendar")
                 }
@@ -137,6 +138,10 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
         }
+        .onChange(of: deepLinkRouter.pendingCalendarDate, initial: true) { _, _ in
+            openPendingCalendarDateIfNeeded()
+        }
+        .background(RecurringPaymentReminderSync())
     }
 
     private func alertContent(pendingRecurringCount: Int) -> some View {
@@ -285,6 +290,13 @@ struct ContentView: View {
               deepLinkRouter.pendingAddExpense else { return }
         deepLinkRouter.pendingAddExpense = false
         quickExpenseSheet = .standard
+    }
+
+    private func openPendingCalendarDateIfNeeded() {
+        guard let date = deepLinkRouter.pendingCalendarDate else { return }
+        deepLinkRouter.pendingCalendarDate = nil
+        calendarNavigationDate = date
+        selectedTab = .calendar
     }
 
     private func handleQuickExpenseSheetDismissal() {

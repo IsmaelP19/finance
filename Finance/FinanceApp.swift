@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UserNotifications
 import SwiftData
 import BackgroundTasks
 import Foundation
@@ -144,6 +145,7 @@ struct FinanceApp: App {
 
     init() {
         CrashReportService.shared.install()
+        UNUserNotificationCenter.current().delegate = RecurringPaymentNotificationDelegate.shared
         AutoBackupService.refreshBackgroundScheduleFromSettings()
         configureNavigationBarTypography()
     }

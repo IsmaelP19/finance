@@ -8,6 +8,7 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import UserNotifications
 
 /// Ajustes de la aplicacion: bancos, importacion/exportacion y borrado total.
 @MainActor
@@ -16,16 +17,25 @@ struct SettingsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var persistenceCoordinator = PersistenceOperationCoordinator.shared
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
 
     @AppStorage("investmentReminderEnabled") private var investmentReminderEnabled = false
     @AppStorage("investmentReminderHour") private var investmentReminderHour = 21
     @AppStorage("investmentReminderMinute") private var investmentReminderMinute = 0
+    @AppStorage(RecurringPaymentReminderSettings.enabledStorageKey) private var recurringReminderEnabled = false
+    @AppStorage(RecurringPaymentReminderSettings.leadDaysStorageKey) private var recurringReminderLeadDays = RecurringPaymentReminderSettings.defaultLeadDays
+    @AppStorage(RecurringPaymentReminderSettings.hourStorageKey) private var recurringReminderHour = RecurringPaymentReminderSettings.defaultHour
+    @AppStorage(RecurringPaymentReminderSettings.minuteStorageKey) private var recurringReminderMinute = RecurringPaymentReminderSettings.defaultMinute
+    @AppStorage(RecurringPaymentReminderSettings.sameDayStorageKey) private var recurringReminderSameDay = false
+    @AppStorage(RecurringPaymentReminderSettings.showAmountsStorageKey) private var recurringReminderShowAmounts = false
     @AppStorage(AutoBackupService.enabledStorageKey) private var autoBackupEnabled = false
     @AppStorage(AutoBackupService.hourStorageKey) private var autoBackupHour = 0
     @AppStorage(AutoBackupService.minuteStorageKey) private var autoBackupMinute = 0
 
+    @State private var notificationsDenied = false
     @State private var showingBankManagement = false
     @State private var showingCategoryManagement = false
     @State private var showingWalletAutomationSetup = false
@@ -212,6 +222,8 @@ struct SettingsView: View {
                         SettingsFootnote("iOS puede retrasar la copia de seguridad respecto a la hora elegida, especialmente si la app está cerrada.")
                     }
 
+                    recurringReminderPanel
+
                     SettingsPanel(title: "Recordatorio inversión", subtitle: "Aviso de mercado", systemImage: "chart.line.uptrend.xyaxis") {
                         Toggle(isOn: $investmentReminderEnabled) {
                             SettingsControlLabel(title: "Recordatorio diario", subtitle: "De lunes a viernes", systemImage: "bell")
@@ -350,6 +362,13 @@ struct SettingsView: View {
             updateInvestmentReminderSchedule()
             updateAutoBackupSchedule()
         }
+        .task(id: recurringReminderEnabled) {
+            await refreshNotificationPermission()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await refreshNotificationPermission() }
+        }
         .onChange(of: appCurrencyCode) { _, _ in
             applyGlobalCurrencyToAccounts()
         }
@@ -413,6 +432,91 @@ struct SettingsView: View {
                 .blur(radius: 96)
                 .offset(x: 120, y: 420)
         }
+    }
+
+    private var recurringReminderPanel: some View {
+        SettingsPanel(title: "Pagos recurrentes", subtitle: "Avisos antes de cada cargo", systemImage: "calendar.badge.clock") {
+            Toggle(isOn: $recurringReminderEnabled) {
+                SettingsControlLabel(title: "Avisar de los pagos", subtitle: "Un aviso por día con todos sus pagos", systemImage: "bell")
+            }
+
+            if recurringReminderEnabled && notificationsDenied {
+                SettingsFootnote("Las notificaciones de Finance están desactivadas en iOS, así que no recibirás estos avisos.")
+
+                Button {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                } label: {
+                    SettingsActionLabel(title: "Abrir ajustes de iOS", systemImage: "gear")
+                }
+                .buttonStyle(.plain)
+            }
+
+            SettingsDivider()
+
+            Group {
+                // Fuera de un Form, el estilo de menú no muestra la etiqueta del Picker.
+                HStack(spacing: 12) {
+                    SettingsControlLabel(title: "Antelación", subtitle: "Cuándo recibir el aviso", systemImage: "calendar")
+                        .accessibilityHidden(true)
+
+                    Spacer(minLength: 0)
+
+                    Picker("Antelación", selection: $recurringReminderLeadDays) {
+                        ForEach(RecurringPaymentReminderSettings.leadDayOptions, id: \.self) { days in
+                            Text(RecurringPaymentReminderSettings.leadDaysLabel(days)).tag(days)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+
+                SettingsDivider()
+
+                DatePicker(
+                    selection: Binding(
+                        get: {
+                            Calendar.current.date(
+                                bySettingHour: recurringReminderHour,
+                                minute: recurringReminderMinute,
+                                second: 0,
+                                of: Date()
+                            ) ?? Date()
+                        },
+                        set: { newDate in
+                            recurringReminderHour = Calendar.current.component(.hour, from: newDate)
+                            recurringReminderMinute = Calendar.current.component(.minute, from: newDate)
+                        }
+                    ),
+                    displayedComponents: .hourAndMinute
+                ) {
+                    SettingsControlLabel(title: "Hora", subtitle: "Hora de los avisos", systemImage: "clock")
+                }
+
+                SettingsDivider()
+
+                Toggle(isOn: $recurringReminderSameDay) {
+                    SettingsControlLabel(title: "Avisar también el mismo día", subtitle: "Segundo aviso si sigue pendiente", systemImage: "bell.badge")
+                }
+                .disabled(recurringReminderLeadDays == 0)
+
+                SettingsDivider()
+
+                Toggle(isOn: $recurringReminderShowAmounts) {
+                    SettingsControlLabel(title: "Mostrar importes", subtitle: "Visibles en la pantalla bloqueada", systemImage: "eurosign")
+                }
+            }
+            .disabled(!recurringReminderEnabled)
+
+            SettingsFootnote("Los importes no se incluyen mientras tengas los saldos ocultos.")
+        }
+    }
+
+    private func refreshNotificationPermission() async {
+        guard recurringReminderEnabled else { return }
+        notificationsDenied = await RecurringPaymentReminderService.requestAuthorizationIfNeeded() == .denied
     }
 
     private var settingsSubtitle: some View {
