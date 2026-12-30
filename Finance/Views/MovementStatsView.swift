@@ -993,7 +993,7 @@ struct MovementStatsView: View {
             Label("Evolución de patrimonio", systemImage: "chart.xyaxis.line")
                 .font(.headline)
 
-            Text("Periodo: \(monthlyAnalysisLabel)")
+            Text("Periodo: \(monthlyAnalysisLabel). Solo saldos de cuentas, sin deudas.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

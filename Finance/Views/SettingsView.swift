@@ -786,6 +786,10 @@ struct SettingsView: View {
                     modelContext.delete(budget)
                 }
 
+                for debt in snapshot.debts {
+                    modelContext.delete(debt)
+                }
+
                 for category in snapshot.categories {
                     modelContext.delete(category)
                 }
@@ -834,7 +838,8 @@ struct SettingsView: View {
                 investmentSnapshots: snapshot.investmentSnapshots.count,
                 recurringMovements: snapshot.recurringMovements.count,
                 budgets: snapshot.budgets.count,
-                budgetItems: snapshot.budgets.flatMap(\.items).count
+                budgetItems: snapshot.budgets.flatMap(\.items).count,
+                debts: snapshot.debts.count
             )
             showingDeleteAllConfirmation = true
         } catch {
@@ -843,7 +848,7 @@ struct SettingsView: View {
     }
 
     private var deleteConfirmationMessage: String {
-        "Se eliminarán estos datos: bancos (\(deleteCounts?.banks ?? 0)), cuentas (\(deleteCounts?.accounts ?? 0)), categorías (\(deleteCounts?.categories ?? 0)), movimientos (\(deleteCounts?.movements ?? 0)), registros de inversión (\(deleteCounts?.investmentSnapshots ?? 0)) y recurrencias (\(deleteCounts?.recurringMovements ?? 0)). Esta acción no se puede deshacer."
+        "Se eliminarán estos datos: bancos (\(deleteCounts?.banks ?? 0)), cuentas (\(deleteCounts?.accounts ?? 0)), categorías (\(deleteCounts?.categories ?? 0)), movimientos (\(deleteCounts?.movements ?? 0)), registros de inversión (\(deleteCounts?.investmentSnapshots ?? 0)), recurrencias (\(deleteCounts?.recurringMovements ?? 0)), presupuestos (\(deleteCounts?.budgets ?? 0)) y deudas (\(deleteCounts?.debts ?? 0)). Esta acción no se puede deshacer."
     }
 
     private func showError(_ message: String) {

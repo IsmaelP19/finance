@@ -55,6 +55,12 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Alertas locales al 80 % y 100 %
   - Vista de detalle con desglose por categoria
 
+- Deudas y prestamos
+  - Prestamos a tipo fijo con cuotas mensuales: pendiente, intereses por pagar y fecha de fin
+  - Cuota enlazada a un recurrente: al confirmarla baja la deuda, sin registrarla dos veces
+  - Desglose de cada cuota entre intereses y capital, y calendario de cuotas pendientes
+  - Patrimonio neto en Inicio, con valor opcional del bien financiado
+
 - Estadisticas y Wrapped
   - Ambitos de estadisticas: Movimientos e Inversiones
   - Comparativas entre periodos y evolucion mensual
@@ -103,6 +109,7 @@ Finance/
       RecurringMovement.swift
       Budget.swift
       BudgetItem.swift
+      Debt.swift
       InvestmentSnapshot.swift
       ...
     Views/
@@ -123,6 +130,8 @@ Finance/
       AutoBackupService.swift
       RecurringMovementService.swift
       BudgetService.swift
+      DebtCalculator.swift
+      DebtService.swift
       MonthlyWrappedService.swift
       ...
     Intents/

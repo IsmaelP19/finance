@@ -34,6 +34,7 @@ struct BankBalanceDatum: Identifiable {
 
 private struct ChartsDashboardData {
     let totalBalance: Decimal
+    let netWorth: DebtService.NetWorth
     let activeAccountCount: Int
     let typeBalances: [TypeBalanceDatum]
     let pieTypeBalances: [TypeBalanceDatum]
@@ -62,6 +63,8 @@ struct ChartsView: View {
     @Query(filter: #Predicate<Movement> { $0.typeRaw == "income" && $0.reimbursementForId != nil })
     private var reimbursementIncomes: [Movement]
     @Query(sort: \Budget.createdAt) private var budgets: [Budget]
+    @Query(sort: \Debt.createdAt) private var debts: [Debt]
+    @Query(sort: \RecurringMovement.updatedAt, order: .reverse) private var recurringMovements: [RecurringMovement]
     @State private var showingDetailedStats = false
     @State private var showingPendingReimbursements = false
     @State private var showingWrappedHistory = false
@@ -118,6 +121,12 @@ struct ChartsView: View {
         let latestWrappedMonth = MonthlyWrappedService.latestClosedMonth(from: movements)
         return ChartsDashboardData(
             totalBalance: totalBalance,
+            netWorth: DebtService.netWorth(
+                accountsBalance: totalBalance,
+                debts: debts,
+                rules: recurringMovements,
+                movements: movements
+            ),
             activeAccountCount: activeAccounts.count,
             typeBalances: typeBalances,
             pieTypeBalances: typeBalances.filter { $0.amount > 0 },
@@ -188,6 +197,13 @@ struct ChartsView: View {
                             movements: movements,
                             currencyCode: appCurrencyCode,
                             onSelectCategoryMovements: onSelectBudgetCategoryMovements
+                        )
+
+                        DebtsSection(
+                            debts: debts,
+                            rules: recurringMovements,
+                            movements: movements,
+                            currencyCode: appCurrencyCode
                         )
 
                         PatrimonyPieChart(data: data.pieTypeBalances, currencyCode: appCurrencyCode)
@@ -301,7 +317,7 @@ struct ChartsView: View {
 
     private func patrimonyHeroCard(data: ChartsDashboardData) -> some View {
         FinanceHomeHeroCard(
-            totalBalance: data.totalBalance,
+            netWorth: data.netWorth,
             accountCount: data.activeAccountCount,
             currencyCode: appCurrencyCode,
             hideBalances: hideBalances
@@ -364,7 +380,7 @@ struct ChartsView: View {
             }
 
             LazyVGrid(columns: summaryColumns, spacing: 10) {
-                SummaryMetricCard(title: "Patrimonio total", value: data.totalBalance.masked(hideBalances, code: appCurrencyCode), icon: "creditcard")
+                SummaryMetricCard(title: "Patrimonio total", value: data.netWorth.total.masked(hideBalances, code: appCurrencyCode), icon: "creditcard")
                 SummaryMetricCard(title: "Cuentas", value: "\(data.activeAccountCount)", icon: "building.columns")
                 SummaryMetricCard(title: "Bancos", value: "\(data.bankBalances.count)", icon: "building.2")
                 SummaryMetricCard(
@@ -395,13 +411,25 @@ struct ChartsView: View {
 }
 
 private struct FinanceHomeHeroCard: View {
-    let totalBalance: Decimal
+    let netWorth: DebtService.NetWorth
     let accountCount: Int
     let currencyCode: String
     let hideBalances: Bool
 
     private var accountCountText: String {
         "\(accountCount) \(accountCount == 1 ? "cuenta conectada" : "cuentas conectadas")"
+    }
+
+    private var hasBreakdown: Bool { netWorth.debts > 0 || netWorth.assets > 0 }
+
+    private func breakdownRow(_ title: String, _ amount: Decimal, sign: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text("\(hideBalances ? "" : sign)\(amount.masked(hideBalances, code: currencyCode))")
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.white.opacity(0.78))
     }
 
     var body: some View {
@@ -411,7 +439,7 @@ private struct FinanceHomeHeroCard: View {
                     Text("Patrimonio actual")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.74))
-                    Text("Incluye saldos de todas tus cuentas")
+                    Text(hasBreakdown ? "Tus cuentas menos lo que debes" : "Incluye saldos de todas tus cuentas")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white.opacity(0.58))
                 }
@@ -426,12 +454,22 @@ private struct FinanceHomeHeroCard: View {
             }
 
             VStack(alignment: .leading, spacing: 14) {
-                Text(totalBalance.masked(hideBalances, code: currencyCode))
+                Text(netWorth.total.masked(hideBalances, code: currencyCode))
                     .font(.system(size: 44, weight: .medium, design: .rounded))
                     .tracking(-1.2)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.58)
+
+                if hasBreakdown {
+                    VStack(spacing: 6) {
+                        breakdownRow("Cuentas", netWorth.accounts, sign: "")
+                        breakdownRow("Deudas", netWorth.debts, sign: "−")
+                        if netWorth.assets > 0 {
+                            breakdownRow("Bienes financiados", netWorth.assets, sign: "+")
+                        }
+                    }
+                }
 
                 Label(accountCountText, systemImage: "sparkles")
                     .font(.caption.weight(.semibold))

@@ -70,6 +70,7 @@ private actor ModelContainerProvider {
             RecurringMovement.self,
             Budget.self,
             BudgetItem.self,
+            Debt.self,
         ])
         let modelConfiguration = ModelConfiguration(
             schema: schema,

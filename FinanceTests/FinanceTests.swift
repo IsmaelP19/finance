@@ -387,7 +387,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -478,7 +478,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -580,7 +580,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -628,7 +628,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -885,7 +885,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -922,7 +922,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -962,7 +962,8 @@ struct FinanceTests {
             movements: [importedMovement],
             investmentSnapshots: [],
             recurringMovements: [],
-            budgets: []
+            budgets: [],
+            debts: []
         )
 
         let report = try DataExportService.importData(
@@ -998,7 +999,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -1048,7 +1049,8 @@ struct FinanceTests {
                 movements: [secondTransfer, firstTransfer],
                 investmentSnapshots: [],
                 recurringMovements: [],
-                budgets: []
+                budgets: [],
+                debts: []
             ),
             into: context,
             mode: .merge,
@@ -1078,7 +1080,8 @@ struct FinanceTests {
             movements: [],
             investmentSnapshots: [],
             recurringMovements: [],
-            budgets: []
+            budgets: [],
+            debts: []
         )
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -1192,7 +1195,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,
@@ -1218,7 +1221,8 @@ struct FinanceTests {
             movements: [],
             investmentSnapshots: [],
             recurringMovements: [],
-            budgets: [importedBudget]
+            budgets: [importedBudget],
+            debts: []
         )
 
         let report = try DataExportService.importData(
@@ -1248,7 +1252,8 @@ struct FinanceTests {
             investmentSnapshots: 0,
             recurringMovements: 0,
             budgets: 0,
-            budgetItems: 0
+            budgetItems: 0,
+            debts: 0
         )
         let conflicts = DataExportService.ImportCounts(
             banks: 1,
@@ -1258,7 +1263,8 @@ struct FinanceTests {
             investmentSnapshots: 0,
             recurringMovements: 0,
             budgets: 0,
-            budgetItems: 0
+            budgetItems: 0,
+            debts: 0
         )
 
         let report = DataExportService.ImportReport(
@@ -1280,7 +1286,8 @@ struct FinanceTests {
             investmentSnapshots: 0,
             recurringMovements: 0,
             budgets: 0,
-            budgetItems: 0
+            budgetItems: 0,
+            debts: 0
         )
         let conflicts = DataExportService.ImportCounts(
             banks: 0,
@@ -1290,7 +1297,8 @@ struct FinanceTests {
             investmentSnapshots: 0,
             recurringMovements: 0,
             budgets: 0,
-            budgetItems: 0
+            budgetItems: 0,
+            debts: 0
         )
 
         let report = DataExportService.ImportReport(
@@ -1312,7 +1320,7 @@ struct FinanceTests {
             InvestmentSnapshot.self,
             RecurringMovement.self,
             Budget.self,
-            BudgetItem.self
+            BudgetItem.self, Debt.self
         ])
         let container = try ModelContainer(
             for: schema,

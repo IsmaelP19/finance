@@ -82,7 +82,8 @@ private extension MovementDTO {
         updatedAt: Date,
         accountId: UUID?,
         destinationAccountId: UUID?,
-        categoryId: UUID?
+        categoryId: UUID?,
+        debtId: UUID?
     ) {
         self.id = id
         self.concept = concept
@@ -100,6 +101,7 @@ private extension MovementDTO {
         self.accountId = accountId
         self.destinationAccountId = destinationAccountId
         self.categoryId = categoryId
+        self.debtId = debtId
     }
 }
 
@@ -139,7 +141,8 @@ private extension RecurringMovementDTO {
         createdAt: Date,
         updatedAt: Date,
         accountId: UUID?,
-        categoryId: UUID?
+        categoryId: UUID?,
+        debtId: UUID?
     ) {
         self.id = id
         self.concept = concept
@@ -156,6 +159,7 @@ private extension RecurringMovementDTO {
         self.updatedAt = updatedAt
         self.accountId = accountId
         self.categoryId = categoryId
+        self.debtId = debtId
     }
 }
 
@@ -224,6 +228,7 @@ enum DataExportService {
         let investmentSnapshots: [InvestmentSnapshotDTO]
         let recurringMovements: [RecurringMovementDTO]
         let budgets: [BudgetDTO]
+        let debts: [DebtDTO]
 
         enum CodingKeys: String, CodingKey {
             case version
@@ -235,6 +240,7 @@ enum DataExportService {
             case investmentSnapshots
             case recurringMovements
             case budgets
+            case debts
         }
 
         init(
@@ -246,7 +252,8 @@ enum DataExportService {
             movements: [MovementDTO],
             investmentSnapshots: [InvestmentSnapshotDTO],
             recurringMovements: [RecurringMovementDTO],
-            budgets: [BudgetDTO]
+            budgets: [BudgetDTO],
+            debts: [DebtDTO]
         ) {
             self.version = version
             self.exportDate = exportDate
@@ -257,6 +264,7 @@ enum DataExportService {
             self.investmentSnapshots = investmentSnapshots
             self.recurringMovements = recurringMovements
             self.budgets = budgets
+            self.debts = debts
         }
 
         init(from decoder: Decoder) throws {
@@ -270,6 +278,7 @@ enum DataExportService {
             investmentSnapshots = try container.decodeIfPresent([InvestmentSnapshotDTO].self, forKey: .investmentSnapshots) ?? []
             recurringMovements = try container.decodeIfPresent([RecurringMovementDTO].self, forKey: .recurringMovements) ?? []
             budgets = try container.decodeIfPresent([BudgetDTO].self, forKey: .budgets) ?? []
+            debts = try container.decodeIfPresent([DebtDTO].self, forKey: .debts) ?? []
         }
 
         func encode(to encoder: Encoder) throws {
@@ -283,6 +292,7 @@ enum DataExportService {
             try container.encode(investmentSnapshots, forKey: .investmentSnapshots)
             try container.encode(recurringMovements, forKey: .recurringMovements)
             try container.encode(budgets, forKey: .budgets)
+            try container.encode(debts, forKey: .debts)
         }
     }
 
@@ -300,6 +310,7 @@ enum DataExportService {
         let investmentSnapshots: [InvestmentSnapshot]
         let recurringMovements: [RecurringMovement]
         let budgets: [Budget]
+        let debts: [Debt]
     }
 
     /// Huella efímera del estado que se leyó antes de una operación asíncrona.
@@ -362,6 +373,7 @@ enum DataExportService {
         let accountId: UUID?
         let destinationAccountId: UUID?
         let categoryId: UUID?
+        let debtId: UUID?
     }
 
     private struct RawInvestmentSnapshot: Sendable {
@@ -390,6 +402,7 @@ enum DataExportService {
         let updatedAt: Date
         let accountId: UUID?
         let categoryId: UUID?
+        let debtId: UUID?
     }
 
     private struct RawBudgetItem: Sendable {
@@ -418,6 +431,7 @@ enum DataExportService {
         let investmentSnapshots: [RawInvestmentSnapshot]
         let recurringMovements: [RawRecurringMovement]
         let budgets: [RawBudget]
+        let debts: [DebtDTO]
     }
 
     /// Nombre del archivo exportado con timestamp.
@@ -467,6 +481,9 @@ enum DataExportService {
             ),
             budgets: try modelContext.fetch(
                 FetchDescriptor<Budget>(sortBy: [SortDescriptor(\Budget.createdAt)])
+            ),
+            debts: try modelContext.fetch(
+                FetchDescriptor<Debt>(sortBy: [SortDescriptor(\Debt.createdAt)])
             )
         )
     }
@@ -571,7 +588,8 @@ enum DataExportService {
                     updatedAt: $0.updatedAt,
                     accountId: $0.account?.id,
                     destinationAccountId: $0.destinationAccount?.id,
-                    categoryId: $0.category?.id
+                    categoryId: $0.category?.id,
+                    debtId: $0.debtId
                 )
             },
             investmentSnapshots: snapshot.investmentSnapshots.map {
@@ -601,7 +619,8 @@ enum DataExportService {
                     createdAt: $0.createdAt,
                     updatedAt: $0.updatedAt,
                     accountId: $0.account?.id,
-                    categoryId: $0.category?.id
+                    categoryId: $0.category?.id,
+                    debtId: $0.debtId
                 )
             },
             budgets: snapshot.budgets.map {
@@ -622,7 +641,8 @@ enum DataExportService {
                         )
                     }
                 )
-            }
+            },
+            debts: snapshot.debts.map { DebtDTO(from: $0) }
         )
     }
 
@@ -693,6 +713,7 @@ enum DataExportService {
             hasher.combine(movement.accountId)
             hasher.combine(movement.destinationAccountId)
             hasher.combine(movement.categoryId)
+            hasher.combine(movement.debtId)
         }
 
         let snapshots = raw.investmentSnapshots.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -723,6 +744,7 @@ enum DataExportService {
             hasher.combine(recurring.updatedAt)
             hasher.combine(recurring.accountId)
             hasher.combine(recurring.categoryId)
+            hasher.combine(recurring.debtId)
         }
 
         let budgets = raw.budgets.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -748,6 +770,10 @@ enum DataExportService {
             hasher.combine("end_budgetItems")
         }
 
+        combineCollection("debts", raw.debts.sorted { $0.id.uuidString < $1.id.uuidString }) { hasher, debt in
+            hasher.combine(debt)
+        }
+
         return DataRevision(digest: hasher.finalize())
     }
 
@@ -766,6 +792,7 @@ enum DataExportService {
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
         budgets: [Budget],
+        debts: [Debt],
         compact: Bool = false
     ) throws -> URL {
         let snapshot = DataSnapshot(
@@ -775,7 +802,8 @@ enum DataExportService {
             movements: movements,
             investmentSnapshots: investmentSnapshots,
             recurringMovements: recurringMovements,
-            budgets: budgets
+            budgets: budgets,
+            debts: debts
         )
         let rawSnapshot = makeRawExportSnapshot(from: snapshot)
         return try writeExportData(makeExportData(from: rawSnapshot), compact: compact)
@@ -803,7 +831,7 @@ enum DataExportService {
 
     private nonisolated static func makeExportData(from raw: RawExportSnapshot) -> ExportData {
         ExportData(
-            version: 8,
+            version: 9,
             exportDate: Date(),
             banks: raw.banks.sorted { $0.id.uuidString < $1.id.uuidString }.map {
                 BankDTO(id: $0.id, name: $0.name, icon: $0.icon, color: $0.color, createdAt: $0.createdAt)
@@ -846,7 +874,8 @@ enum DataExportService {
                     updatedAt: $0.updatedAt,
                     accountId: $0.accountId,
                     destinationAccountId: $0.destinationAccountId,
-                    categoryId: $0.categoryId
+                    categoryId: $0.categoryId,
+                    debtId: $0.debtId
                 )
             },
             investmentSnapshots: raw.investmentSnapshots.sorted { $0.id.uuidString < $1.id.uuidString }.map {
@@ -876,7 +905,8 @@ enum DataExportService {
                     createdAt: $0.createdAt,
                     updatedAt: $0.updatedAt,
                     accountId: $0.accountId,
-                    categoryId: $0.categoryId
+                    categoryId: $0.categoryId,
+                    debtId: $0.debtId
                 )
             },
             budgets: raw.budgets.sorted { $0.id.uuidString < $1.id.uuidString }.map {
@@ -897,7 +927,8 @@ enum DataExportService {
                         )
                     }
                 )
-            }
+            },
+            debts: raw.debts.sorted { $0.id.uuidString < $1.id.uuidString }
         )
     }
 
@@ -963,6 +994,7 @@ enum DataExportService {
         let investmentSnapshots: [InvestmentSnapshot]
         let recurringMovements: [RecurringMovement]
         let budgets: [Budget]
+        let debts: [Debt]
         let repairedReferences: Int
 
         init(
@@ -973,6 +1005,7 @@ enum DataExportService {
             investmentSnapshots: [InvestmentSnapshot],
             recurringMovements: [RecurringMovement],
             budgets: [Budget],
+            debts: [Debt],
             repairedReferences: Int = 0
         ) {
             self.banks = banks
@@ -982,6 +1015,7 @@ enum DataExportService {
             self.investmentSnapshots = investmentSnapshots
             self.recurringMovements = recurringMovements
             self.budgets = budgets
+            self.debts = debts
             self.repairedReferences = repairedReferences
         }
     }
@@ -1000,9 +1034,10 @@ enum DataExportService {
         let recurringMovements: Int
         let budgets: Int
         let budgetItems: Int
+        let debts: Int
 
         var total: Int {
-            banks + accounts + categories + movements + investmentSnapshots + recurringMovements + budgets + budgetItems
+            banks + accounts + categories + movements + investmentSnapshots + recurringMovements + budgets + budgetItems + debts
         }
 
         var breakdown: String {
@@ -1014,7 +1049,8 @@ enum DataExportService {
                 formattedCount(investmentSnapshots, singular: "registro de inversión", plural: "registros de inversión"),
                 formattedCount(recurringMovements, singular: "recurrencia", plural: "recurrencias"),
                 formattedCount(budgets, singular: "presupuesto", plural: "presupuestos"),
-                formattedCount(budgetItems, singular: "partida de presupuesto", plural: "partidas de presupuesto")
+                formattedCount(budgetItems, singular: "partida de presupuesto", plural: "partidas de presupuesto"),
+                formattedCount(debts, singular: "deuda", plural: "deudas")
             ]
             .compactMap { $0 }
             .joined(separator: ", ")
@@ -1202,10 +1238,24 @@ enum DataExportService {
         let importedMovementByID = Dictionary(uniqueKeysWithValues: movements.map { ($0.id, $0) })
         let importedRecurringIDs = Set(recurringMovements.map(\.id))
         var repairedReferences = 0
+
+        let debts = exportData.debts.map { $0.toModel() }
+        let importedDebtIDs = Set(debts.map(\.id))
+        for recurring in recurringMovements {
+            if let debtID = recurring.debtId, !importedDebtIDs.contains(debtID) {
+                recurring.debtId = nil
+                repairedReferences += 1
+            }
+        }
         for movement in movements {
             if let recurringRuleID = movement.recurringRuleId,
                !importedRecurringIDs.contains(recurringRuleID) {
                 movement.recurringRuleId = nil
+                repairedReferences += 1
+            }
+
+            if let debtID = movement.debtId, !importedDebtIDs.contains(debtID) {
+                movement.debtId = nil
                 repairedReferences += 1
             }
 
@@ -1227,6 +1277,7 @@ enum DataExportService {
             investmentSnapshots: snapshots,
             recurringMovements: recurringMovements,
             budgets: budgets,
+            debts: debts,
             repairedReferences: repairedReferences
         )
     }
@@ -1257,6 +1308,7 @@ enum DataExportService {
             let localSnapshotIDs = Set(localData.investmentSnapshots.map(\.id))
             let localRecurringIDs = Set(localData.recurringMovements.map(\.id))
             let localBudgetIDs = Set(localData.budgets.map(\.id))
+            let localDebtIDs = Set(localData.debts.map(\.id))
             let localBudgetItemIDs = Set(localData.budgets.flatMap(\.items).map(\.id))
 
             let conflicts = ImportCounts(
@@ -1273,7 +1325,8 @@ enum DataExportService {
                         .flatMap(\.items)
                         .filter { localBudgetItemIDs.contains($0.id) }
                         .count
-                    : 0
+                    : 0,
+                debts: mode == .merge ? importResult.debts.filter { localDebtIDs.contains($0.id) }.count : 0
             )
 
             if mode == .replace {
@@ -1319,6 +1372,12 @@ enum DataExportService {
                 recurring.category = recurring.category.flatMap { categoriesByID[$0.id] }
                 modelContext.insert(recurring)
                 recurringImported += 1
+            }
+
+            var debtsImported = 0
+            for debt in importResult.debts where mode == .replace || !localDebtIDs.contains(debt.id) {
+                modelContext.insert(debt)
+                debtsImported += 1
             }
 
             var budgetsImported = 0
@@ -1369,7 +1428,8 @@ enum DataExportService {
                 investmentSnapshots: snapshotsImported,
                 recurringMovements: recurringImported,
                 budgets: budgetsImported,
-                budgetItems: budgetItemsImported
+                budgetItems: budgetItemsImported,
+                debts: debtsImported
             )
 
             _ = try MovementBalanceService.rebuild(in: modelContext)
@@ -1404,6 +1464,7 @@ enum DataExportService {
             exportData.budgets.flatMap(\.items).map(\.id),
             entity: "BudgetItems"
         )
+        try validateUniqueIdentifiers(exportData.debts.map(\.id), entity: "deudas")
     }
 
     private nonisolated static func validateUniqueIdentifiers(_ identifiers: [UUID], entity: String) throws {
@@ -1520,6 +1581,7 @@ enum DataExportService {
         localData.investmentSnapshots.forEach { modelContext.delete($0) }
         localData.recurringMovements.forEach { modelContext.delete($0) }
         localData.budgets.forEach { modelContext.delete($0) }
+        localData.debts.forEach { modelContext.delete($0) }
         localData.categories.forEach { modelContext.delete($0) }
         localData.accounts.forEach { modelContext.delete($0) }
         localData.banks.forEach { modelContext.delete($0) }

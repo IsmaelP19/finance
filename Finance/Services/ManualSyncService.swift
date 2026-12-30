@@ -131,7 +131,8 @@ enum ManualSyncService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws -> BackupInfo {
         try withSyncDirectoryAccess { directoryURL in
             try exportToSyncDirectory(
@@ -142,6 +143,7 @@ enum ManualSyncService {
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
                 budgets: budgets,
+                debts: debts,
                 in: directoryURL
             )
         }
@@ -176,7 +178,8 @@ enum ManualSyncService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws -> (DataExportService.ImportResult, Date) {
         try withSyncDirectoryAccess { directoryURL in
             let latest = try latestBackup(in: directoryURL)
@@ -189,6 +192,7 @@ enum ManualSyncService {
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
                 budgets: budgets,
+                debts: debts,
                 in: directoryURL
             )
             return (importResult, latest.exportDate)
@@ -256,7 +260,8 @@ enum ManualSyncService {
         movements: [Movement],
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
-        budgets: [Budget]
+        budgets: [Budget],
+        debts: [Debt]
     ) throws {
         guard isConfigured else { throw SyncError.preRestoreBackupUnavailable }
         try withSyncDirectoryAccess { directoryURL in
@@ -268,6 +273,7 @@ enum ManualSyncService {
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
                 budgets: budgets,
+                debts: debts,
                 in: directoryURL
             )
         }
@@ -409,6 +415,7 @@ enum ManualSyncService {
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
         budgets: [Budget],
+        debts: [Debt],
         in directoryURL: URL
     ) throws -> BackupInfo {
         try withBackupFileSerialization {
@@ -419,7 +426,8 @@ enum ManualSyncService {
                 movements: movements,
                 investmentSnapshots: investmentSnapshots,
                 recurringMovements: recurringMovements,
-                budgets: budgets
+                budgets: budgets,
+                debts: debts
             )
 
             let destinationURL = directoryURL.appendingPathComponent(tempURL.lastPathComponent)

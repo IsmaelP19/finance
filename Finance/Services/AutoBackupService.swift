@@ -60,6 +60,7 @@ enum AutoBackupService {
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
         budgets: [Budget],
+        debts: [Debt],
         now: Date = Date()
     ) throws -> Bool {
         guard let lease = AutomaticBackupSerializationLease() else {
@@ -74,6 +75,7 @@ enum AutoBackupService {
             investmentSnapshots: investmentSnapshots,
             recurringMovements: recurringMovements,
             budgets: budgets,
+            debts: debts,
             now: now
         )
     }
@@ -198,6 +200,7 @@ enum AutoBackupService {
             investmentSnapshots: snapshot.investmentSnapshots,
             recurringMovements: snapshot.recurringMovements,
             budgets: snapshot.budgets,
+            debts: snapshot.debts,
             now: now
         )
     }
@@ -211,6 +214,7 @@ enum AutoBackupService {
         investmentSnapshots: [InvestmentSnapshot],
         recurringMovements: [RecurringMovement],
         budgets: [Budget],
+        debts: [Debt],
         now: Date
     ) throws -> Bool {
         let hour = configuredHour
@@ -227,7 +231,8 @@ enum AutoBackupService {
             movements: movements,
             investmentSnapshots: investmentSnapshots,
             recurringMovements: recurringMovements,
-            budgets: budgets
+            budgets: budgets,
+            debts: debts
         )
 
         UserDefaults.standard.set(now, forKey: lastAutoBackupAtStorageKey)

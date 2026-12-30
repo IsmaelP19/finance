@@ -479,6 +479,7 @@ enum RecurringMovementService {
             recurringScheduledAt: calendar.startOfDay(for: dueDate)
         )
 
+        movement.debtId = movementRule.debtId
         modelContext.insert(movement)
         movementRule.updatedAt = Date()
         _ = try MovementBalanceService.rebuild(in: modelContext)
@@ -629,6 +630,8 @@ enum RecurringMovementService {
                 calendar.startOfDay(for: $0) >= boundary
             }
         )
+
+        futureRule.debtId = rule.debtId
 
         rule.skippedOccurrenceDates = previousSkippedDates.filter {
             calendar.startOfDay(for: $0) < boundary

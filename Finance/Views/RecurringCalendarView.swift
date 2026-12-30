@@ -1696,7 +1696,8 @@ private struct RecurringCalendarRow: View {
                 MovementCategory.self,
                 Movement.self,
                 InvestmentSnapshot.self,
-                RecurringMovement.self
+                RecurringMovement.self,
+                Debt.self
             ],
             inMemory: true
         )

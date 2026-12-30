@@ -42,6 +42,8 @@ final class RecurringMovement {
     var notes: String
     var isActive: Bool
     var skippedOccurrenceDatesData: Data = Data()
+    /// Deuda cuya cuota representa esta regla.
+    var debtId: UUID?
     var createdAt: Date
     var updatedAt: Date
 
@@ -123,6 +125,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
     let updatedAt: Date
     let accountId: UUID?
     let categoryId: UUID?
+    let debtId: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -140,6 +143,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         case updatedAt
         case accountId
         case categoryId
+        case debtId
     }
 
     init(from recurring: RecurringMovement) {
@@ -158,6 +162,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         updatedAt = recurring.updatedAt
         accountId = recurring.account?.id
         categoryId = recurring.category?.id
+        debtId = recurring.debtId
     }
 
     init(from decoder: Decoder) throws {
@@ -177,6 +182,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         accountId = try container.decodeIfPresent(UUID.self, forKey: .accountId)
         categoryId = try container.decodeIfPresent(UUID.self, forKey: .categoryId)
+        debtId = try container.decodeIfPresent(UUID.self, forKey: .debtId)
     }
 
     func toModel() -> RecurringMovement {
@@ -196,6 +202,7 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         )
 
         recurring.id = id
+        recurring.debtId = debtId
         recurring.createdAt = createdAt
         recurring.updatedAt = updatedAt
         return recurring

@@ -20,6 +20,8 @@ struct AccountListView: View {
 
     @Query(sort: \InvestmentSnapshot.snapshotDate, order: .forward) private var investmentSnapshots: [InvestmentSnapshot]
 
+    @Query private var debts: [Debt]
+
     @State private var showingAddAccount = false
     @State private var editingAccount: BankAccount?
     @State private var pendingAccountsDeletion: [BankAccount] = []
@@ -81,7 +83,9 @@ struct AccountListView: View {
                         TotalBalanceCard(
                             totalBalance: totalBalance,
                             accountCount: activeAccounts.count,
-                            currencyCode: appCurrencyCode
+                            currencyCode: appCurrencyCode,
+                            title: debts.isEmpty ? "Patrimonio" : "Saldo en cuentas",
+                            subtitle: debts.isEmpty ? "Vista global de tus cuentas" : "Sin restar tus deudas"
                         )
 
                         AccountTypeStrip(balancesByType: balancesByType, currencyCode: appCurrencyCode)

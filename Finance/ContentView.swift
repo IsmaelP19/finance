@@ -385,6 +385,10 @@ struct ContentView: View {
                 modelContext.delete(budget)
             }
 
+            for debt in snapshot.debts {
+                modelContext.delete(debt)
+            }
+
             for category in snapshot.categories {
                 modelContext.delete(category)
             }
@@ -450,7 +454,9 @@ private struct ContentBadgeReader<Content: View>: View {
                 MovementCategory.self,
                 Movement.self,
                 InvestmentSnapshot.self,
-                RecurringMovement.self
+                RecurringMovement.self,
+                Budget.self,
+                Debt.self
             ],
             inMemory: true
         )

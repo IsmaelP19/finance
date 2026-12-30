@@ -86,30 +86,28 @@ enum WalletCategorySuggester {
     }
 
     /// Leaves the main actor while the model runs and stops waiting after the timeout.
+    /// The tasks are unstructured on purpose: a task group would wait for a model that
+    /// ignores cancellation, making the timeout ineffective.
     private nonisolated static func modelName(
         model: any WalletMerchantCategoryModeling,
         merchant: String,
         allowedNames: [String],
         timeout: Duration
     ) async -> String? {
-        await withTaskGroup(of: ModelRace.self) { group in
-            group.addTask {
-                let name = await model.categoryName(forMerchant: merchant, allowedNames: allowedNames)
-                return .finished(name)
-            }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return .timedOut
-            }
-            let first = await group.next() ?? .timedOut
-            group.cancelAll()
-            if case .finished(let name) = first { return name }
-            return nil
+        let (results, continuation) = AsyncStream.makeStream(of: String?.self)
+        let work = Task.detached {
+            continuation.yield(await model.categoryName(forMerchant: merchant, allowedNames: allowedNames))
+            continuation.finish()
         }
-    }
-
-    private enum ModelRace: Sendable {
-        case finished(String?)
-        case timedOut
+        let timer = Task.detached {
+            try? await Task.sleep(for: timeout)
+            continuation.finish()
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+        }
+        for await name in results { return name }
+        return nil
     }
 }
