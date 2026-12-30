@@ -77,7 +77,7 @@ Aplicacion iOS para gestionar patrimonio financiero personal de forma local: cue
   - Ambitos de estadisticas: Movimientos e Inversiones
   - Comparativas entre periodos y evolucion mensual
   - Graficos por categoria para ingresos y gastos
-  - KPIs de inversion (invertido, mercado, rentabilidad y rentabilidad %)
+  - KPIs de inversion (invertido, mercado, rentabilidad, rentabilidad % y rentabilidad anualizada segun la fecha de cada aportacion)
   - Wrapped mensual con historial y experiencia tipo stories
 
 - Inversiones

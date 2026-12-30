@@ -12,129 +12,68 @@ struct MovementTypePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @Binding var selection: MovementType
-    @State private var draftSelection: MovementType
-
-    init(selection: Binding<MovementType>) {
-        _selection = selection
-        _draftSelection = State(initialValue: selection.wrappedValue)
-    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.large) {
-                    FinanceGlassSectionHeader(
-                        title: "Tipo de movimiento",
-                        systemImage: "arrow.up.arrow.down.circle.fill",
-                        subtitle: "Al cambiarlo, algunos campos del formulario pueden ajustarse automáticamente"
-                    )
+            Form {
+                Section {
+                    ForEach(MovementType.allCases) { option in
+                        Button {
+                            selection = option
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: option.icon)
+                                    .font(.title3)
+                                    .foregroundStyle(option.color)
+                                    .frame(width: 30)
+                                    .accessibilityHidden(true)
 
-                    VStack(spacing: 10) {
-                        ForEach(MovementType.allCases) { option in
-                            Button {
-                                draftSelection = option
-                            } label: {
-                                MovementTypePickerRow(
-                                    type: option,
-                                    description: description(for: option),
-                                    isSelected: draftSelection == option
-                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.displayName)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text(description(for: option))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                if selection == option {
+                                    Image(systemName: "checkmark")
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(Color.financeAccent)
+                                        .accessibilityHidden(true)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(option.displayName)
-                            .accessibilityHint(description(for: option))
-                            .accessibilityValue(draftSelection == option ? "Seleccionado" : "No seleccionado")
-                            .accessibilityAddTraits(draftSelection == option ? .isSelected : [])
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(selection == option ? [.isButton, .isSelected] : .isButton)
                     }
                 }
-                .padding(.horizontal, FinanceGlassTokens.Spacing.large)
-                .padding(.top, FinanceGlassTokens.Spacing.small)
-                .padding(.bottom, FinanceGlassTokens.Spacing.xLarge)
+                .financeGlassFormSection()
             }
-            .financeGlassPageBackground()
-            .navigationTitle("Tipo")
-            .navigationBarTitleDisplayMode(.large)
+            .financeFormContainer()
+            .navigationTitle("Tipo de movimiento")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Cerrar sin guardar")
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        selection = draftSelection
-                        dismiss()
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .fontWeight(.semibold)
-                    }
-                    .accessibilityLabel("Confirmar tipo de movimiento")
+                    FinanceCancelButton { dismiss() }
                 }
             }
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
+        .presentationDetents([.medium, .large])
     }
 
     private func description(for type: MovementType) -> String {
         switch type {
-        case .expense:
-            return "Registra una salida de dinero desde una cuenta."
-        case .income:
-            return "Registra dinero recibido en una cuenta."
-        case .transfer:
-            return "Mueve dinero entre dos cuentas propias."
+        case .expense: return "Dinero que sale de una cuenta"
+        case .income: return "Dinero que entra en una cuenta"
+        case .transfer: return "Dinero que mueves entre tus cuentas"
         }
-    }
-}
-
-private struct MovementTypePickerRow: View {
-    let type: MovementType
-    let description: String
-    let isSelected: Bool
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: type.icon)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 48, height: 48)
-                .background(type.color, in: Circle())
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(type.displayName)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(description)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 8)
-
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
-                .foregroundStyle(isSelected ? type.color : Color.secondary.opacity(0.35))
-                .accessibilityHidden(true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            isSelected ? type.color.opacity(0.14) : Color.primary.opacity(0.045),
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(isSelected ? type.color.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }

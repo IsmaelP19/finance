@@ -23,26 +23,20 @@ struct SubscriptionsSection: View {
 
         // Mientras hay una hoja abierta se mantiene, aunque se desmarquen todas.
         if !candidates.isEmpty || showingDetail || showingPicker {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Suscripciones", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.caption.weight(.bold))
-                        .textCase(.uppercase)
-                        .tracking(0.7)
-                        .foregroundStyle(.primary.opacity(0.78))
-
-                    Text("Lo que te cuestan al mes y al año")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
+            FinanceBlock("Suscripciones") {
                 if subscriptions.isEmpty {
-                    emptyState(suggestedCount: SubscriptionService.suggested(in: candidates).count)
+                    FinanceNoticeRow(
+                        text: "Elige tus suscripciones",
+                        detail: suggestion(SubscriptionService.suggested(in: candidates).count),
+                        systemImage: "checklist"
+                    ) {
+                        showingPicker = true
+                    }
                 } else {
                     Button {
                         showingDetail = true
                     } label: {
-                        SubscriptionsCard(
+                        SubscriptionsSummary(
                             subscriptions: subscriptions, currencyCode: currencyCode, hideBalances: hideBalances
                         )
                     }
@@ -50,12 +44,6 @@ struct SubscriptionsSection: View {
                     .accessibilityHint("Abre la lista de suscripciones")
                 }
             }
-            .padding(FinanceGlassTokens.Spacing.medium)
-            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
             .sheet(isPresented: $showingDetail) {
                 SubscriptionsView(currencyCode: currencyCode)
             }
@@ -63,40 +51,6 @@ struct SubscriptionsSection: View {
                 SubscriptionPickerView(currencyCode: currencyCode)
             }
         }
-    }
-
-    private func emptyState(suggestedCount: Int) -> some View {
-        Button {
-            showingPicker = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "checklist")
-                    .font(.title2)
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Elige tus suscripciones")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(suggestion(suggestedCount))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
     }
 
     private func suggestion(_ count: Int) -> String {
@@ -108,45 +62,41 @@ struct SubscriptionsSection: View {
     }
 }
 
-private struct SubscriptionsCard: View {
+private struct SubscriptionsSummary: View {
     let subscriptions: [Subscription]
     let currencyCode: String
     let hideBalances: Bool
 
+    private var detail: String {
+        let count = subscriptions.count == 1 ? "1 activa" : "\(subscriptions.count) activas"
+        guard let next = subscriptions.min(by: { $0.nextDate < $1.nextDate }) else { return count }
+        return "\(count) · Próxima: \(next.concept), \(next.nextDate.asSpanishShortDate())"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(subscriptions.count == 1 ? "1 activa" : "\(subscriptions.count) activas")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            SubscriptionsTotal(
-                subscriptions: subscriptions, currencyCode: currencyCode, hideBalances: hideBalances, size: 28
-            )
-
-            if let next = subscriptions.min(by: { $0.nextDate < $1.nextDate }) {
-                Text("Próxima: \(next.concept) · \(next.nextDate.asSpanishShortDate())")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            let duplicated = subscriptions.filter { !$0.duplicates.isEmpty }.count
-            if duplicated > 0 {
-                SubscriptionWarning(
-                    text: duplicated == 1 ? "1 parece duplicada" : "\(duplicated) parecen duplicadas"
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                SubscriptionsTotal(
+                    subscriptions: subscriptions, currencyCode: currencyCode, hideBalances: hideBalances, font: .title3
                 )
+
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                let duplicated = subscriptions.filter { !$0.duplicates.isEmpty }.count
+                if duplicated > 0 {
+                    SubscriptionWarning(
+                        text: duplicated == 1 ? "1 parece duplicada" : "\(duplicated) parecen duplicadas"
+                    )
+                }
             }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
-        .padding(16)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-        )
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -156,28 +106,25 @@ private struct SubscriptionsTotal: View {
     let subscriptions: [Subscription]
     let currencyCode: String
     let hideBalances: Bool
-    let size: CGFloat
+    let font: Font
 
     var body: some View {
         let yearly = subscriptions.reduce(Decimal(0)) { $0 + $1.yearlyCost }
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text((yearly / 12).masked(hideBalances, code: currencyCode))
-                    .font(.system(size: size, weight: .medium, design: .rounded))
-                    .tracking(-0.6)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                Text("al mes")
+                Text("\((yearly / 12).masked(hideBalances, code: currencyCode)) al mes")
+                    .font(font.weight(.semibold))
+                Text("\(yearly.masked(hideBalances, code: currencyCode)) al año")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Text("\(yearly.masked(hideBalances, code: currencyCode)) al año")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
             if subscriptions.contains(where: \.isShared) {
                 let charged = subscriptions.reduce(Decimal(0)) { $0 + $1.yearlyCharge }
-                Text("Tu parte de \((charged / 12).masked(hideBalances, code: currencyCode)) al mes")
-                    .font(.caption.weight(.medium))
+                Text("Es tu parte de \((charged / 12).masked(hideBalances, code: currencyCode)) al mes")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
@@ -218,7 +165,7 @@ private struct SubscriptionsView: View {
             Form {
                 Section {
                     SubscriptionsTotal(
-                        subscriptions: subscriptions, currencyCode: currencyCode, hideBalances: hideBalances, size: 34
+                        subscriptions: subscriptions, currencyCode: currencyCode, hideBalances: hideBalances, font: .title2
                     )
                     .padding(.vertical, 6)
                     .accessibilityElement(children: .combine)
@@ -241,20 +188,18 @@ private struct SubscriptionsView: View {
                         Text("No hay ninguna marcada.")
                             .foregroundStyle(.secondary)
                     }
-                } header: {
-                    FinanceGlassSectionHeader(title: "Activas", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .financeGlassFormSection()
             }
-            .financeGlassListContainer()
+            .financeFormContainer()
             .navigationTitle("Suscripciones")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") { dismiss() }
+                    FinanceCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Elegir") { showingPicker = true }
+                    Button("Editar") { showingPicker = true }
                 }
             }
             .sheet(isPresented: $showingPicker) {
@@ -270,8 +215,8 @@ private struct SubscriptionsView: View {
                     .fontWeight(.medium)
                     .lineLimit(2)
                 Spacer(minLength: 8)
-                Text("\(subscription.yearlyCost.masked(hideBalances, code: currencyCode))/año")
-                    .fontWeight(.semibold)
+                Text("\(subscription.monthlyCost.masked(hideBalances, code: currencyCode))/mes")
+                    .fontWeight(.medium)
                     .monospacedDigit()
             }
             HStack(alignment: .firstTextBaseline) {
@@ -280,7 +225,7 @@ private struct SubscriptionsView: View {
                 if subscription.isShared {
                     Text("\(subscription.ownAmount.masked(hideBalances, code: currencyCode)) de \(subscription.amount.masked(hideBalances, code: currencyCode))")
                         .monospacedDigit()
-                } else if subscription.frequency != .yearly {
+                } else if subscription.frequency != .monthly {
                     Text(subscription.amount.masked(hideBalances, code: currencyCode))
                         .monospacedDigit()
                 }
@@ -311,14 +256,14 @@ private struct SubscriptionDetailView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Al mes", value: money(subscription.monthlyCost))
-                LabeledContent("Al año", value: money(subscription.yearlyCost))
-                LabeledContent("Cobro", value: "\(money(subscription.amount)) · \(subscription.frequency.displayName)")
+                FinanceValueRow("Al mes", value: money(subscription.monthlyCost))
+                FinanceValueRow("Al año", value: money(subscription.yearlyCost))
+                FinanceValueRow("Cobro", value: "\(money(subscription.amount)) · \(subscription.frequency.displayName)")
                 if subscription.isShared {
-                    LabeledContent("Tu parte", value: money(subscription.ownAmount))
+                    FinanceValueRow("Tu parte", value: money(subscription.ownAmount))
                 }
-                LabeledContent("Próximo", value: subscription.nextDate.asSpanishShortDate())
-                LabeledContent("Cuenta", value: subscription.accountName)
+                FinanceValueRow("Próximo", value: subscription.nextDate.asSpanishShortDate())
+                FinanceValueRow("Cuenta", value: subscription.accountName)
             } footer: {
                 Text("Para cambiar el precio, tócala en el Calendario. Para pausarla o finalizarla, desliza y usa Gestionar.")
             }
@@ -327,13 +272,13 @@ private struct SubscriptionDetailView: View {
             if !subscription.duplicates.isEmpty {
                 Section {
                     ForEach(subscription.duplicates) { duplicate in
-                        LabeledContent(
+                        FinanceValueRow(
                             "Próximo: \(duplicate.nextDate.asSpanishShortDate())",
                             value: "\(money(duplicate.amount)) · \(duplicate.frequency.displayName)"
                         )
                     }
                 } header: {
-                    FinanceGlassSectionHeader(title: "Posible duplicada", systemImage: "exclamationmark.triangle")
+                    FinanceGlassSectionHeader(title: "Posible duplicada")
                 } footer: {
                     Text("Hay otro recurrente activo con el mismo nombre y cuenta. No se suma al total. Si sobra, finalízalo en el Calendario, en la fecha indicada.")
                 }
@@ -343,7 +288,7 @@ private struct SubscriptionDetailView: View {
             Section {
                 ForEach(subscription.payments) { payment in
                     VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent(payment.date.asSpanishShortDate(), value: money(payment.amount))
+                        FinanceValueRow(payment.date.asSpanishShortDate(), value: money(payment.amount))
                         if let previous = payment.raisedFrom {
                             SubscriptionWarning(text: "Antes, \(money(previous))", systemImage: "arrow.up.right")
                         }
@@ -355,7 +300,7 @@ private struct SubscriptionDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                FinanceGlassSectionHeader(title: "Pagos", systemImage: "clock.arrow.circlepath")
+                FinanceGlassSectionHeader(title: "Pagos")
             } footer: {
                 if !subscription.payments.isEmpty {
                     Text("Se señalan las subidas de al menos un 5 % y \(Decimal(0.5).asCurrency(code: currencyCode)).")
@@ -363,7 +308,7 @@ private struct SubscriptionDetailView: View {
             }
             .financeGlassFormSection()
         }
-        .financeGlassListContainer()
+        .financeFormContainer()
         .navigationTitle(subscription.concept)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -401,22 +346,21 @@ private struct SubscriptionPickerView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .tint(.financeAccent)
                     }
                 } footer: {
                     Text("Solo aparecen los gastos recurrentes activos. Las cuotas de tus deudas no se incluyen.")
                 }
                 .financeGlassFormSection()
             }
-            .financeGlassListContainer()
-            .navigationTitle("Suscripciones")
+            .financeFormContainer()
+            .navigationTitle("Elegir suscripciones")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") { dismiss() }
+                    FinanceCancelButton { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Guardar", action: save)
+                    FinanceConfirmButton("Guardar suscripciones", action: save)
                 }
             }
             .onAppear(perform: load)

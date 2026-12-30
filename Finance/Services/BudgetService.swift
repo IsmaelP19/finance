@@ -66,6 +66,18 @@ enum BudgetService {
         )
     }
 
+    /// Gasto acumulado día a día de este mes y el habitual de los meses anteriores.
+    static func pace(for budget: Budget, movements: [Movement], asOf date: Date = Date()) -> BudgetPace {
+        let categoryIDs = Set(budget.items.compactMap { $0.category?.id })
+        let expenses = movements.compactMap { movement -> BudgetPace.Expense? in
+            guard movement.type == .expense,
+                  let categoryID = movement.category?.id,
+                  categoryIDs.contains(categoryID) else { return nil }
+            return BudgetPace.Expense(date: movement.occurredAt, amount: movement.statsExpenseAmount)
+        }
+        return BudgetPace(expenses: expenses, asOf: date)
+    }
+
     static func forecast(for item: BudgetItem, movements: [Movement], asOf date: Date = Date()) -> SpendingForecast? {
         // Uso interno heredado para cálculos puntuales por ítem. La experiencia de previsión
         // soportada en producto es solo global para evitar extrapolar gastos puntuales por categoría.
@@ -400,6 +412,65 @@ enum BudgetService {
         guard !ids.isEmpty else { return }
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+}
+
+/// Ritmo de gasto del mes comparado con la media de los meses anteriores.
+struct BudgetPace: Equatable {
+    struct Expense {
+        let date: Date
+        let amount: Decimal
+    }
+
+    /// Acumulado de cada día, del 1 a hoy.
+    let current: [Decimal]
+    /// Media acumulada de cada día del mes. Vacía si no hay al menos dos meses con gasto.
+    let usual: [Decimal]
+    let monthsUsed: Int
+    let daysInMonth: Int
+
+    /// Positiva si a estas alturas llevas gastado más que de costumbre.
+    var difference: Decimal? {
+        guard !usual.isEmpty, let spent = current.last else { return nil }
+        return spent - usual[current.count - 1]
+    }
+
+    /// Usa los mismos seis meses que la previsión: solo los que tienen gasto del presupuesto.
+    init(expenses: [Expense], asOf date: Date, calendar: Calendar = .current) {
+        let daysInMonth = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
+        let today = min(calendar.component(.day, from: date), daysInMonth)
+        let monthStart = calendar.dateInterval(of: .month, for: date)?.start ?? date
+        let firstMonth = calendar.date(byAdding: .month, value: -6, to: monthStart) ?? monthStart
+
+        var currentDaily = Array(repeating: Decimal(0), count: daysInMonth)
+        var previousDaily: [Date: [Decimal]] = [:]
+        for expense in expenses where expense.date >= firstMonth && expense.date <= date {
+            // En un mes más corto, los días que sobran de los anteriores cuentan en el último.
+            let index = min(calendar.component(.day, from: expense.date), daysInMonth) - 1
+            if expense.date >= monthStart {
+                currentDaily[index] += expense.amount
+            } else if let start = calendar.dateInterval(of: .month, for: expense.date)?.start {
+                previousDaily[start, default: Array(repeating: 0, count: daysInMonth)][index] += expense.amount
+            }
+        }
+
+        self.daysInMonth = daysInMonth
+        current = Self.accumulated(Array(currentDaily.prefix(today)))
+        if previousDaily.count >= 2 {
+            let months = Decimal(previousDaily.count)
+            usual = Self.accumulated((0..<daysInMonth).map { day in
+                previousDaily.values.reduce(Decimal(0)) { $0 + $1[day] }
+            }).map { $0 / months }
+            monthsUsed = previousDaily.count
+        } else {
+            usual = []
+            monthsUsed = 0
+        }
+    }
+
+    private static func accumulated(_ daily: [Decimal]) -> [Decimal] {
+        var total = Decimal(0)
+        return daily.map { total += $0; return total }
     }
 }
 

@@ -51,12 +51,12 @@ struct DebtDetailView: View {
                     .financeGlassFormSection()
                 }
             }
-            .financeGlassListContainer()
+            .financeFormContainer()
             .navigationTitle(debt.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") { dismiss() }
+                    FinanceCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -72,7 +72,7 @@ struct DebtDetailView: View {
                         }
                         .tint(.red)
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis")
                     }
                     .accessibilityLabel("Opciones de la deuda")
                 }
@@ -96,7 +96,7 @@ struct DebtDetailView: View {
     private func balanceSection(_ summary: DebtCalculator.Summary) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
-                Text(summary.isPaidOff ? "Deuda pagada" : "Pendiente")
+                Text(summary.isPaidOff ? "Deuda pagada" : "Te queda por pagar")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(summary.remainingPrincipal.masked(hideBalances, code: currencyCode))
@@ -125,7 +125,7 @@ struct DebtDetailView: View {
                 amountRow("Intereses por pagar", summary.remainingInterest)
             }
             if let last = summary.lastInstallment {
-                LabeledContent("Terminas", value: last.date.asSpanishShortDate())
+                FinanceValueRow("Terminas", value: last.date.asSpanishShortDate())
             }
         }
         .financeGlassFormSection()
@@ -133,13 +133,13 @@ struct DebtDetailView: View {
 
     private func nextInstallmentSection(_ installment: DebtCalculator.Installment) -> some View {
         Section {
-            LabeledContent("Fecha", value: installment.date.asSpanishShortDate())
+            FinanceValueRow("Fecha", value: installment.date.asSpanishShortDate())
             amountRow("Cuota", installment.amount)
             amountRow("Intereses", installment.interest)
             amountRow("Baja la deuda", installment.principal)
-            amountRow("Pendiente después", installment.remainingPrincipal)
+            amountRow("Te quedará por pagar", installment.remainingPrincipal)
         } header: {
-            FinanceGlassSectionHeader(title: "Próxima cuota", systemImage: "calendar")
+            FinanceGlassSectionHeader(title: "Próxima cuota")
         }
         .financeGlassFormSection()
     }
@@ -147,9 +147,9 @@ struct DebtDetailView: View {
     private func paymentSection(_ rule: RecurringMovement?, paused: RecurringMovement?) -> some View {
         Section {
             if let rule {
-                LabeledContent("Recurrente", value: rule.concept)
+                FinanceValueRow("Pago recurrente", value: rule.concept)
                 if let account = rule.account {
-                    LabeledContent("Cuenta", value: account.name)
+                    FinanceValueRow("Cuenta", value: account.name)
                 }
             } else if let paused {
                 Label("«\(paused.concept)» está en pausa", systemImage: "pause.circle.fill")
@@ -159,7 +159,7 @@ struct DebtDetailView: View {
                     .foregroundStyle(.orange)
             }
         } header: {
-            FinanceGlassSectionHeader(title: "Pago", systemImage: "arrow.triangle.2.circlepath")
+            FinanceGlassSectionHeader(title: "Cómo se paga")
         } footer: {
             if rule != nil {
                 Text("La deuda baja cuando confirmas cada cuota en Movimientos o en el Calendario.")
@@ -174,37 +174,37 @@ struct DebtDetailView: View {
 
     private func conditionsSection(_ summary: DebtCalculator.Summary) -> some View {
         Section {
-            LabeledContent("TIN", value: "\(DebtRateText.format(debt.annualRate)) %")
+            FinanceValueRow("TIN", value: "\(DebtRateText.format(debt.annualRate)) %")
             if let rate = debt.annualEquivalentRate {
-                LabeledContent("TAE", value: "\(DebtRateText.format(rate)) %")
+                FinanceValueRow("TAE", value: "\(DebtRateText.format(rate)) %")
             }
             if let initial = debt.initialAmount {
-                amountRow("Importe inicial", initial)
+                amountRow("Importe que pediste", initial)
             }
             if !summary.schedule.isEmpty {
-                LabeledContent("Cuotas pendientes", value: "\(summary.schedule.count)")
+                FinanceValueRow("Cuotas pendientes", value: "\(summary.schedule.count)")
             }
             if let last = summary.lastInstallment {
                 amountRow("Última cuota", last.amount)
             }
             if let fee = debt.earlyRepaymentFeeRate {
-                LabeledContent("Comisión por amortizar", value: "\(DebtRateText.format(fee)) %")
+                FinanceValueRow("Comisión por adelantar pagos", value: "\(DebtRateText.format(fee)) %")
             }
             if let asset = debt.assetValue {
-                amountRow("Valor del bien", asset)
+                amountRow("Lo que vale hoy lo comprado", asset)
             }
             if !debt.notes.isEmpty {
                 Text(debt.notes)
                     .foregroundStyle(.secondary)
             }
         } header: {
-            FinanceGlassSectionHeader(title: "Condiciones", systemImage: "doc.text")
+            FinanceGlassSectionHeader(title: "Condiciones")
         }
         .financeGlassFormSection()
     }
 
     private func amountRow(_ title: String, _ amount: Decimal) -> some View {
-        LabeledContent(title, value: amount.masked(hideBalances, code: currencyCode))
+        FinanceValueRow(title, value: amount.masked(hideBalances, code: currencyCode))
     }
 }
 
@@ -238,7 +238,7 @@ private struct DebtScheduleView: View {
             }
             .financeGlassFormSection()
         }
-        .financeGlassListContainer()
+        .financeFormContainer()
         .navigationTitle("Cuotas pendientes")
         .navigationBarTitleDisplayMode(.inline)
     }

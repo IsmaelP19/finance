@@ -17,36 +17,32 @@ struct LocalBackupRestoreView: View {
         NavigationStack {
             Group {
                 if backups.isEmpty {
-                    ContentUnavailableView(
-                        "No hay copias de seguridad previas",
-                        systemImage: "externaldrive.badge.questionmark",
-                        description: Text("La app creará una copia de seguridad local antes de la próxima reparación o restauración.")
+                    FinanceCenteredEmptyState(
+                        "No hay copias locales",
+                        systemImage: "externaldrive",
+                        description: Text("Finance guardará una antes de la próxima reparación o restauración.")
                     )
                 } else {
                     List {
                         Section {
                             ForEach(backups) { backup in
-                                Button {
+                                LocalBackupRow(backup: backup) {
                                     selectedBackup = backup
-                                } label: {
-                                    LocalBackupRow(backup: backup)
                                 }
-                                .buttonStyle(.plain)
                             }
                         } header: {
-                            Text("Selecciona una copia para reemplazar los datos actuales")
+                            FinanceGlassSectionHeader(title: "¿Qué copia quieres recuperar?")
                         }
+                        .financeGlassFormSection()
                     }
-                    .listStyle(.insetGrouped)
+                    .financeFormContainer()
                 }
             }
-            .navigationTitle("Copias de seguridad locales")
+            .navigationTitle("Copias locales")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cerrar") {
-                        dismiss()
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    FinanceCloseButton { dismiss() }
                 }
             }
             .confirmationDialog(
@@ -79,35 +75,17 @@ struct LocalBackupRestoreView: View {
 
 private struct LocalBackupRow: View {
     let backup: LocalRepairBackupService.BackupInfo
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "arrow.down.document.fill")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.blue)
-                .frame(width: 38, height: 38)
-                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(backup.exportDate.formatted(date: .abbreviated, time: .shortened))
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
-
-                Text("Copia de seguridad previa · \(ByteCountFormatter.string(fromByteCount: backup.fileSize, countStyle: .file))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 12)
-
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+        Button(action: action) {
+            LabeledContent(
+                backup.exportDate.formatted(date: .abbreviated, time: .shortened),
+                value: ByteCountFormatter.string(fromByteCount: backup.fileSize, countStyle: .file)
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Abre la confirmación para restaurar esta copia.")
+        .buttonStyle(.plain)
+        .accessibilityHint("Pide confirmación antes de restaurar esta copia")
     }
 }

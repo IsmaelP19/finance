@@ -58,7 +58,7 @@ struct ReceiptScanFlowView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") {
+                    FinanceCloseButton {
                         recognitionTask?.cancel()
                         dismiss()
                     }
@@ -83,19 +83,14 @@ struct ReceiptScanFlowView: View {
     }
 
     private var readyContent: some View {
-        VStack(spacing: FinanceGlassTokens.Spacing.xLarge) {
-            scanIcon
+        VStack(spacing: 24) {
+            Image(systemName: "doc.viewfinder")
+                .font(.system(size: 56, weight: .medium))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
 
-            VStack(spacing: FinanceGlassTokens.Spacing.small) {
-                Text("Captura el ticket")
-                    .font(.title2.weight(.semibold))
-                    .multilineTextAlignment(.center)
-
-                Text("Alinea el ticket dentro del marco de la cámara. La detección automática te ayudará a encuadrarlo y revisarás los datos antes de guardar el movimiento.")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
+            Text("Encuadra el ticket entero. Revisarás los datos antes de guardar.")
+                .multilineTextAlignment(.center)
 
             Button {
                 showingScanner = true
@@ -105,24 +100,20 @@ struct ReceiptScanFlowView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .accessibilityHint("Abre la cámara para capturar el ticket completo")
-            .padding(.horizontal, FinanceGlassTokens.Spacing.xLarge)
         }
-        .padding(FinanceGlassTokens.Spacing.xLarge)
+        .padding(24)
         .frame(maxWidth: 440)
-        .accessibilityElement(children: .contain)
     }
 
     private var processingContent: some View {
         VStack(spacing: FinanceGlassTokens.Spacing.large) {
             ProgressView()
                 .controlSize(.large)
-                .tint(.financeAccent)
 
             Text("Leyendo el ticket…")
                 .font(.headline)
 
-            Text("Esto puede tardar unos segundos. No se guardará la imagen.")
+            Text("La imagen no se guarda.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -133,46 +124,59 @@ struct ReceiptScanFlowView: View {
     }
 
     private var reviewContent: some View {
-        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.large) {
-            Label {
-                Text("Datos detectados")
-                    .foregroundStyle(.primary)
-            } icon: {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color(red: 0.10, green: 0.46, blue: 0.23))
-            }
-            .font(.title3.weight(.semibold))
-
-            Text("Revisa el borrador y completa manualmente la cuenta y la categoría en el formulario de movimiento. Si algún dato es ambiguo, corrígelo antes de guardar.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-
+        List {
             if let draft {
-                ReceiptDraftSummary(draft: draft)
-            }
+                Section {
+                    if let merchant = draft.merchant, !merchant.isEmpty {
+                        FinanceValueRow("Comercio", value: merchant)
+                    }
 
-            if scannedPageCount > 1 {
-                Label("\(scannedPageCount) páginas capturadas", systemImage: "doc.on.doc")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+                    FinanceValueRow(
+                        "Importe",
+                        value: draft.amount?.asCurrency(code: draft.currencyCode ?? AppCurrency.fallbackCode)
+                            ?? "Tendrás que escribirlo"
+                    )
 
-            Spacer(minLength: 0)
+                    if let occurredAt = draft.occurredAt {
+                        FinanceValueRow("Fecha", value: occurredAt.formatted(date: .abbreviated, time: .omitted))
+                    }
 
-            Button {
-                guard let draft else { return }
-                onComplete(draft)
-                dismiss()
-            } label: {
-                Text("Revisar movimiento")
-                    .frame(maxWidth: .infinity)
+                    if scannedPageCount > 1 {
+                        FinanceValueRow("Páginas", value: "\(scannedPageCount)")
+                    }
+
+                    ForEach(draft.warnings, id: \.self) { warning in
+                        Label {
+                            Text(warning)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        .font(.subheadline)
+                    }
+                } header: {
+                    FinanceGlassSectionHeader(title: "Datos detectados")
+                } footer: {
+                    Text("En el siguiente paso puedes corregirlos y elegir la cuenta y la categoría.")
+                }
+                .financeGlassFormSection()
+
+                Section {
+                    Button {
+                        onComplete(draft)
+                        dismiss()
+                    } label: {
+                        Text("Revisar movimiento")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
         }
-        .padding(FinanceGlassTokens.Spacing.xLarge)
-        .frame(maxWidth: 520, maxHeight: .infinity, alignment: .top)
-        .accessibilityElement(children: .contain)
+        .financeFormContainer()
     }
 
     private func errorContent(message: String) -> some View {
@@ -186,37 +190,35 @@ struct ReceiptScanFlowView: View {
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
 
-            Text(message.isEmpty ? "Inténtalo de nuevo o introduce el movimiento manualmente." : message)
+            Text(message.isEmpty ? "Inténtalo de nuevo o escribe el movimiento a mano." : message)
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            HStack(spacing: FinanceGlassTokens.Spacing.small) {
-                Button("Intentar de nuevo") {
+            VStack(spacing: 12) {
+                Button {
                     phase = .ready
                     showingScanner = true
+                } label: {
+                    Text("Intentar de nuevo")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("Introducir manualmente") {
+                Button {
                     onManualEntry()
                     dismiss()
+                } label: {
+                    Text("Escribirlo a mano")
+                        .frame(maxWidth: .infinity)
                 }
-                    .buttonStyle(.bordered)
+                .buttonStyle(.bordered)
             }
+            .controlSize(.large)
         }
         .padding(FinanceGlassTokens.Spacing.xLarge)
         .frame(maxWidth: 460)
         .accessibilityElement(children: .contain)
-    }
-
-    private var scanIcon: some View {
-        Image(systemName: "doc.viewfinder")
-            .font(.system(size: 56, weight: .medium))
-            .foregroundStyle(Color.financeAccent)
-            .frame(width: 112, height: 112)
-            .background(Color.financeAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: FinanceGlassTokens.Radius.hero, style: .continuous))
-            .accessibilityHidden(true)
     }
 
     private func beginOCR(images: [UIImage]) {
@@ -236,44 +238,5 @@ struct ReceiptScanFlowView: View {
                 phase = .error(error.localizedDescription)
             }
         }
-    }
-}
-
-private struct ReceiptDraftSummary: View {
-    let draft: ReceiptScanDraft
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: FinanceGlassTokens.Spacing.small) {
-            if let merchant = draft.merchant, !merchant.isEmpty {
-                Label(merchant, systemImage: "storefront")
-            }
-
-            if let amount = draft.amount {
-                Label(amount.asCurrency(code: draft.currencyCode ?? AppCurrency.fallbackCode), systemImage: "banknote")
-            } else {
-                Label("Importe pendiente de revisión manual", systemImage: "questionmark.circle")
-            }
-
-            if let occurredAt = draft.occurredAt {
-                Label(occurredAt.formatted(date: .abbreviated, time: .omitted), systemImage: "calendar")
-            }
-
-            ForEach(draft.warnings, id: \.self) { warning in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color(red: 0.66, green: 0.29, blue: 0.03))
-                        .accessibilityHidden(true)
-
-                    Text(warning)
-                        .foregroundStyle(.primary)
-                }
-                .font(.caption)
-            }
-        }
-        .font(.subheadline)
-        .padding(FinanceGlassTokens.Spacing.medium)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: FinanceGlassTokens.Radius.row, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 }

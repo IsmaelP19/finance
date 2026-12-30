@@ -15,6 +15,7 @@ struct AmountCalculatorHeroAmountField: View {
     var tint: Color
     var accessibilityLabel: String
     var focus: FocusState<MovementDraftHeroField?>.Binding
+    var focusesOnAppear = false
     var onDone: () -> Void
 
     @State private var keyboardText = ""
@@ -75,6 +76,7 @@ struct AmountCalculatorHeroAmountField: View {
                     tintColor: UIColor(tint),
                     isFocused: isFieldFocused,
                     locksCaretAtEnd: isComposingExpression,
+                    focusesOnAppear: focusesOnAppear,
                     onDone: handleDone,
                     onKeepFocus: {
                         focus.wrappedValue = .amount
@@ -240,6 +242,7 @@ struct AmountCalculatorInlineAmountField: View {
     var font: Font
     var tint: Color
     var focus: FocusState<Bool>.Binding
+    var focusesOnAppear = false
     var onDone: () -> Void
 
     @State private var keyboardText = ""
@@ -296,6 +299,7 @@ struct AmountCalculatorInlineAmountField: View {
                     tintColor: UIColor(tint),
                     isFocused: focus.wrappedValue,
                     locksCaretAtEnd: isComposingExpression,
+                    focusesOnAppear: focusesOnAppear,
                     onDone: handleDone,
                     onKeepFocus: {
                         focus.wrappedValue = true

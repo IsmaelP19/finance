@@ -8,94 +8,99 @@
 import SwiftUI
 import Charts
 
+struct CategoryAmountDatum: Identifiable {
+    let id: String
+    let name: String
+    let iconName: String
+    let iconRaw: String?
+    let color: Color
+    let amount: Decimal
+    let movementCount: Int
+
+    var amountDouble: Double {
+        (amount as NSDecimalNumber).doubleValue
+    }
+}
+
 struct CategoryPieChart: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let title: String
-    let emptyTitle: String
-    let emptyDescription: String
-    let data: [CategoryAmountDatum]
+    let emptyText: String
     let currencyCode: String
+    private let data: [CategoryAmountDatum]
+    private let shares: [Int]
 
-    private var total: Double {
-        data.reduce(0) { $0 + $1.amountDouble }
+    init(title: String, emptyText: String, data: [CategoryAmountDatum], currencyCode: String) {
+        self.title = title
+        self.emptyText = emptyText
+        self.currencyCode = currencyCode
+        self.data = data.filter { $0.amount > 0 }
+        self.shares = FinancePercent.wholeShares(of: self.data.map(\.amountDouble))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(title, systemImage: "chart.pie.fill")
-                .font(.headline)
-                .foregroundStyle(colorScheme == .dark ? .white : .primary)
-
-            if data.isEmpty || total <= 0 {
-                FinanceEmptyStateContent(
-                    emptyTitle,
-                    systemImage: "chart.pie",
-                    description: Text(emptyDescription)
-                )
+        FinanceBlock(title) {
+            if data.isEmpty {
+                Text(emptyText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             } else {
-                Chart(data) { item in
-                    SectorMark(
-                        angle: .value("Importe", item.amountDouble),
-                        innerRadius: .ratio(0.56),
-                        angularInset: 1.6
-                    )
-                    .foregroundStyle(item.color.categoryForegroundColor(in: colorScheme).gradient)
-                    .cornerRadius(4)
-                }
-                .frame(height: 230)
-                .chartLegend(.hidden)
-                .chartBackground { proxy in
-                    GeometryReader { geo in
-                        let frame = geo[proxy.plotFrame!]
-                        VStack(spacing: 3) {
-                            Text("Total")
-                                .font(.caption)
-                                .foregroundStyle(colorScheme == .dark ? .white.opacity(0.65) : .secondary)
-                            Text(Decimal(total).asCurrency(code: currencyCode))
-                                .font(.subheadline)
-                                .fontWeight(.bold)
-                                .foregroundStyle(colorScheme == .dark ? .white : .primary)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .position(x: frame.midX, y: frame.midY)
+                if data.count > 1 {
+                    Chart(data) { item in
+                        SectorMark(
+                            angle: .value("Importe", item.amountDouble),
+                            innerRadius: .ratio(0.62),
+                            angularInset: 1.5
+                        )
+                        .foregroundStyle(item.color.categoryForegroundColor(in: colorScheme))
+                        .cornerRadius(3)
                     }
+                    .chartLegend(.hidden)
+                    .frame(height: 180)
+                    .padding(.vertical, 4)
+                    .accessibilityHidden(true)
                 }
-                .padding(12)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                VStack(spacing: 8) {
-                    ForEach(data) { item in
-                        HStack(spacing: 10) {
-                            if let emoji = CategoryIcon.emoji(from: item.iconRaw) {
-                                Text(emoji)
-                                    .frame(width: 14)
-                                    .accessibilityHidden(true)
-                            } else {
-                                Image(systemName: item.iconName)
-                                    .foregroundStyle(item.color.categoryForegroundColor(in: colorScheme))
-                                    .frame(width: 14)
-                            }
-
-                            Text(item.name)
-                                .font(.subheadline)
-                                .foregroundStyle(colorScheme == .dark ? .white : .primary)
-
-                            Spacer()
-
-                            Text("\(Int((item.amountDouble / total) * 100))%")
-                                .font(.caption)
-                                .foregroundStyle(colorScheme == .dark ? .white.opacity(0.65) : .secondary)
-
-                            Text(item.amount.asCurrency(code: currencyCode))
-                                .font(.subheadline)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(colorScheme == .dark ? .white : .primary)
-                        }
-                    }
+                ForEach(Array(zip(data, shares)), id: \.0.id) { item, share in
+                    row(for: item, share: share)
                 }
             }
         }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
+    }
+
+    private func row(for item: CategoryAmountDatum, share: Int) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if let emoji = CategoryIcon.emoji(from: item.iconRaw) {
+                    Text(emoji)
+                } else {
+                    Image(systemName: item.iconName)
+                        .foregroundStyle(item.color.categoryForegroundColor(in: colorScheme))
+                }
+            }
+            .frame(width: 24)
+            .accessibilityHidden(true)
+
+            Text(item.name)
+                .lineLimit(2)
+
+            Spacer(minLength: 8)
+
+            Text(FinancePercent.shareText(share, value: item.amountDouble))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Text(item.amount.asCurrency(code: currencyCode))
+                .fontWeight(.medium)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .layoutPriority(1)
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -13,91 +13,54 @@ struct CategoryManagementView: View {
     let onSelectCategoryMovements: (UUID) -> Void
 
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
-    @Query(sort: \MovementCategory.name) private var categories: [MovementCategory]
+    @Query(sort: [SortDescriptor(\MovementCategory.name)]) private var categories: [MovementCategory]
 
     @State private var editingCategory: MovementCategory?
+    @State private var categoryPendingDeletion: MovementCategory?
+    @State private var showingDeleteError = false
+    @State private var deleteErrorMessage = ""
     @State private var showingCreateCategory = false
-    @State private var hasShownSwipeHint = false
-    @State private var hintedCategoryID: UUID?
-    @State private var swipeHintOffset: CGFloat = 0
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if categories.isEmpty {
-                    FinanceCenteredEmptyState(
-                        "Sin categorías",
-                        systemImage: "tag",
-                        description: Text("Pulsa + para crear tu primera categoría")
-                    )
-                } else {
-                    List {
-                        HStack(alignment: .center, spacing: 16) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Gestionar categorías")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.primary)
-
-                                Text("Toca una categoría para ver sus movimientos. Deslízala a la derecha para editarla o a la izquierda para eliminarla.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer(minLength: 0)
-
-                            Text("\(categories.count)")
-                                .font(.title2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .frame(minWidth: 48, minHeight: 48)
-                                .background(.primary.opacity(0.08), in: Circle())
-                                .accessibilityLabel("\(categories.count) \(categories.count == 1 ? "categoría" : "categorías")")
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-                        .financeGlassClearListRow(insets: EdgeInsets(top: 12, leading: 16, bottom: 16, trailing: 16))
-
-                        FinanceGlassSectionHeader(title: "Tus categorías", systemImage: "square.grid.2x2")
-                            .financeGlassClearListRow(insets: EdgeInsets(top: 0, leading: 20, bottom: 10, trailing: 20))
-
+        Group {
+            if categories.isEmpty {
+                FinanceCenteredEmptyState(
+                    "Sin categorías",
+                    systemImage: "tag",
+                    description: Text("Pulsa + para crear tu primera categoría")
+                )
+            } else {
+                List {
+                    Section {
                         ForEach(categories, id: \.id) { category in
                             categoryRow(category)
                         }
                     }
-                    .financeGlassListContainer()
-                    .task {
-                        await showSwipeHintIfNeeded()
-                    }
+                    .financeGlassFormSection()
+                }
+                .financeFormContainer()
+            }
+        }
+        .navigationTitle("Categorías")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Crear categoría", systemImage: "plus") {
+                    showingCreateCategory = true
                 }
             }
-            .navigationTitle("Categorías")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") {
-                        dismiss()
-                    }
-                }
-
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showingCreateCategory = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .financeToolbarIconStyle()
-                    }
-                    .accessibilityLabel("Crear categoría")
-                }
-            }
-            .sheet(item: $editingCategory) { (category: MovementCategory) in
-                CategoryEditorSheet(category: category)
-            }
-            .sheet(isPresented: $showingCreateCategory) {
-                CategoryEditorSheet()
-            }
+        }
+        .sheet(item: $editingCategory) { (category: MovementCategory) in
+            CategoryEditorSheet(category: category)
+        }
+        .sheet(isPresented: $showingCreateCategory) {
+            CategoryEditorSheet()
+        }
+        .alert("No se pudo eliminar la categoría", isPresented: $showingDeleteError) {
+            Button("Aceptar", role: .cancel) {}
+        } message: {
+            Text(deleteErrorMessage)
         }
     }
 
@@ -105,104 +68,86 @@ struct CategoryManagementView: View {
         Button {
             onSelectCategoryMovements(category.id)
         } label: {
-            categoryRowContent(category)
-                .padding(.leading, 16)
-                .padding(.trailing, 16)
-                .padding(.vertical, 10)
-                .background { categoryRowBackground(category) }
-                .overlay(alignment: .bottom) {
-                    if category.id != categories.last?.id {
-                        Rectangle()
-                            .fill(.primary.opacity(0.08))
-                            .frame(height: 1)
-                            .padding(.leading, 72)
-                            .padding(.trailing, 16)
-                            .accessibilityHidden(true)
-                    }
+            HStack(spacing: 12) {
+                CategoryIconView(iconRaw: category.iconRaw, color: category.color, size: 38)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(category.name)
+                        .foregroundStyle(.primary)
+                    Text(movementCountText(for: category))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .contentShape(Rectangle())
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Ver movimientos de \(category.name), \(movementCountText(for: category))")
-        .accessibilityHint("Activa para ver movimientos. Acciones disponibles: Editar y Eliminar.")
-        .offset(x: category.id == hintedCategoryID ? swipeHintOffset : 0)
-        .financeGlassClearListRow(insets: EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .accessibilityHint("Abre sus movimientos")
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button {
-                editingCategory = category
-            } label: {
-                Label("Editar", systemImage: "pencil")
-            }
-            .tint(.financeAccent)
+            editButton(category)
+                .tint(.financeAccent)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
+            deleteButton(category)
+        }
+        .contextMenu {
+            editButton(category)
+            deleteButton(category)
+        }
+        .confirmationDialog(
+            "¿Eliminar «\(category.name)»?",
+            isPresented: Binding(
+                get: { categoryPendingDeletion?.id == category.id },
+                set: { if !$0 { categoryPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar", role: .destructive) {
                 deleteCategory(category)
-            } label: {
-                Label("Eliminar", systemImage: "trash")
             }
-            .tint(.red)
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text(deletionMessage(for: category))
         }
     }
 
-    private func categoryRowContent(_ category: MovementCategory) -> some View {
-        HStack(spacing: 14) {
-            CategoryIconView(iconRaw: category.iconRaw, color: category.color, size: 42)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(category.name)
-                    .font(.body)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.primary)
-
-                Text(movementCountText(for: category))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+    private func editButton(_ category: MovementCategory) -> some View {
+        Button("Editar", systemImage: "pencil") {
+            editingCategory = category
         }
-        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
     }
 
-    private func categoryRowBackground(_ category: MovementCategory) -> some View {
-        UnevenRoundedRectangle(
-            topLeadingRadius: category.id == categories.first?.id ? FinanceGlassTokens.Radius.card : 0,
-            bottomLeadingRadius: category.id == categories.last?.id ? FinanceGlassTokens.Radius.card : 0,
-            bottomTrailingRadius: category.id == categories.last?.id ? FinanceGlassTokens.Radius.card : 0,
-            topTrailingRadius: category.id == categories.first?.id ? FinanceGlassTokens.Radius.card : 0,
-            style: .continuous
-        )
-        .fill(.thinMaterial)
+    private func deleteButton(_ category: MovementCategory) -> some View {
+        // Sin rol destructivo: al deslizar, iOS quitaría la fila antes de confirmar.
+        Button("Eliminar", systemImage: "trash") {
+            categoryPendingDeletion = category
+        }
+        .tint(.red)
     }
 
-    @MainActor
-    private func showSwipeHintIfNeeded() async {
-        guard !hasShownSwipeHint, !accessibilityReduceMotion, let firstCategory = categories.first else { return }
-        hasShownSwipeHint = true
-        hintedCategoryID = firstCategory.id
-
-        do {
-            try await Task.sleep(for: .milliseconds(500))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = 22 }
-            try await Task.sleep(for: .milliseconds(560))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = 0 }
-            try await Task.sleep(for: .milliseconds(520))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = -22 }
-            try await Task.sleep(for: .milliseconds(560))
-            withAnimation(.easeInOut(duration: 0.42)) { swipeHintOffset = 0 }
-        } catch {
-            swipeHintOffset = 0
-        }
+    private func deletionMessage(for category: MovementCategory) -> String {
+        let count = (category.movements ?? []).count
+        guard count > 0 else { return "No tiene movimientos." }
+        return count == 1
+            ? "Su movimiento se conserva, pero se queda sin categoría y deja de contar en el presupuesto."
+            : "Sus \(count) movimientos se conservan, pero se quedan sin categoría y dejan de contar en el presupuesto."
     }
 
     private func deleteCategory(_ category: MovementCategory) {
-        withAnimation {
-            modelContext.delete(category)
+        do {
+            try withAnimation {
+                try CategoryDeletionService.delete(category, in: modelContext)
+            }
+        } catch {
+            deleteErrorMessage = error.localizedDescription
+            showingDeleteError = true
         }
     }
 
@@ -217,7 +162,7 @@ struct CategoryEditorSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    @Query(sort: \MovementCategory.name) private var categories: [MovementCategory]
+    @Query(sort: [SortDescriptor(\MovementCategory.name)]) private var categories: [MovementCategory]
 
     var category: MovementCategory?
     var onSaved: ((MovementCategory) -> Void)?
@@ -249,20 +194,29 @@ struct CategoryEditorSheet: View {
             : selectedIcon.rawValue
     }
 
-    private let iconColumns = [GridItem(.adaptive(minimum: 46, maximum: 56), spacing: 8)]
-    private let colorColumns = [GridItem(.adaptive(minimum: 44, maximum: 56), spacing: 8)]
+    private let columns = [GridItem(.adaptive(minimum: 46, maximum: 56), spacing: 8)]
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Nombre de la categoría", text: $categoryName)
-                        .textInputAutocapitalization(.words)
-                        .focused($focusedField, equals: .name)
-                        .submitLabel(.done)
-                        .onSubmit { focusedField = nil }
-                } header: {
-                    FinanceGlassSectionHeader(title: "Nombre", systemImage: "textformat")
+                    HStack(spacing: 12) {
+                        if usesEmoji && !CategoryIcon.isValidEmoji(trimmedEmoji) {
+                            Image(systemName: "questionmark")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, height: 38)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
+                                .accessibilityHidden(true)
+                        } else {
+                            CategoryIconView(iconRaw: previewIconRaw, color: selectedColor.color, size: 38)
+                        }
+
+                        TextField("Nombre de la categoría", text: $categoryName)
+                            .textInputAutocapitalization(.words)
+                            .focused($focusedField, equals: .name)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                    }
                 }
                 .financeGlassFormSection()
 
@@ -276,8 +230,7 @@ struct CategoryEditorSheet: View {
 
                     if usesEmoji {
                         HStack(spacing: 12) {
-                            TextField("Ej. 🍜", text: $selectedEmoji)
-                                .font(.title2)
+                            TextField("Un emoji, por ejemplo 🍜", text: $selectedEmoji)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .focused($focusedField, equals: .emoji)
@@ -297,113 +250,58 @@ struct CategoryEditorSheet: View {
                             }
                         }
 
-                        Text("Escribe o pega un solo emoji desde el teclado.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
                         if !trimmedEmoji.isEmpty && !CategoryIcon.isValidEmoji(trimmedEmoji) {
-                            Text("Introduce un único emoji para continuar.")
+                            Text("Escribe un solo emoji.")
                                 .font(.caption)
                                 .foregroundStyle(.red)
                         }
                     } else {
-                        LazyVGrid(columns: iconColumns, spacing: 8) {
+                        LazyVGrid(columns: columns, spacing: 8) {
                             ForEach(CategoryIcon.allCases) { icon in
-                                Button {
+                                SettingsIconOption(
+                                    systemName: icon.systemName,
+                                    label: icon.accessibilityName,
+                                    tint: selectedColor.color,
+                                    isSelected: selectedIcon == icon
+                                ) {
                                     selectedIcon = icon
-                                } label: {
-                                    Image(systemName: icon.systemName)
-                                        .font(.system(size: 19, weight: .regular))
-                                        .foregroundStyle(.primary)
-                                        .frame(maxWidth: .infinity, minHeight: 46)
-                                        .background(selectedIcon == icon ? selectedColor.color.opacity(0.18) : Color.clear)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .strokeBorder(selectedIcon == icon ? Color.primary : Color.secondary.opacity(0.3), lineWidth: selectedIcon == icon ? 2 : 1)
-                                        }
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Símbolo: \(icon.accessibilityName)")
-                                .accessibilityAddTraits(selectedIcon == icon ? .isSelected : [])
                             }
                         }
-                        .padding(.vertical, 4)
                     }
                 } header: {
-                    FinanceGlassSectionHeader(title: "Icono", systemImage: "square.grid.3x3", subtitle: "Elige un símbolo o escribe un emoji")
+                    FinanceGlassSectionHeader(title: "Icono")
                 }
                 .financeGlassFormSection()
 
                 Section {
-                    LazyVGrid(columns: colorColumns, spacing: 8) {
+                    LazyVGrid(columns: columns, spacing: 8) {
                         ForEach(CategoryColor.allCases) { color in
-                            Button {
+                            SettingsColorOption(
+                                color: color.color,
+                                label: color.accessibilityName,
+                                isSelected: selectedColor == color
+                            ) {
                                 selectedColor = color
-                            } label: {
-                                Circle()
-                                    .fill(color.color)
-                                    .frame(width: 34, height: 34)
-                                    .overlay {
-                                        if selectedColor == color {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 14, weight: .bold))
-                                                .foregroundStyle(.white)
-                                                .frame(width: 25, height: 25)
-                                                .background(Color.black.opacity(0.45), in: Circle())
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 46)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Color \(color.accessibilityName)")
-                            .accessibilityAddTraits(selectedColor == color ? .isSelected : [])
                         }
                     }
-                    .padding(.vertical, 4)
                 } header: {
-                    FinanceGlassSectionHeader(title: "Color", systemImage: "paintpalette", subtitle: "Acento para listas y gráficos")
-                }
-                .financeGlassFormSection()
-
-                Section {
-                    HStack(spacing: 10) {
-                        if usesEmoji && !CategoryIcon.isValidEmoji(trimmedEmoji) {
-                            Image(systemName: "questionmark")
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 48, height: 48)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                                .accessibilityHidden(true)
-                        } else {
-                            CategoryIconView(iconRaw: previewIconRaw, color: selectedColor.color, size: 48)
-                        }
-
-                        Text(categoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Nombre de la categoría" : categoryName)
-                            .fontWeight(.medium)
-                            .lineLimit(2)
-                    }
-                } header: {
-                    FinanceGlassSectionHeader(title: "Vista previa", systemImage: "eye")
+                    FinanceGlassSectionHeader(title: "Color")
                 }
                 .financeGlassFormSection()
             }
             .scrollDismissesKeyboard(.interactively)
-            .financeGlassListContainer()
+            .financeFormContainer()
             .navigationTitle(isEditing ? "Editar categoría" : "Nueva categoría")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") {
-                        dismiss()
-                    }
+                    FinanceCancelButton { dismiss() }
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isEditing ? "Guardar" : "Crear") {
-                        saveCategory()
-                    }
-                    .fontWeight(.semibold)
+                    FinanceConfirmButton(isEditing ? "Guardar categoría" : "Crear categoría") { saveCategory() }
                 }
 
                 ToolbarItemGroup(placement: .keyboard) {
@@ -414,7 +312,7 @@ struct CategoryEditorSheet: View {
                 }
             }
             .onAppear(perform: loadData)
-            .alert("Error", isPresented: $showingValidationAlert) {
+            .alert("Revisa los datos", isPresented: $showingValidationAlert) {
                 Button("Aceptar", role: .cancel) {}
             } message: {
                 Text(validationMessage)

@@ -75,6 +75,8 @@ private struct MovementStatsDerivedData {
     let currentTotals: MovementPeriodTotals
     let comparisonInterval: DateInterval?
     let comparisonTotals: MovementPeriodTotals
+    /// Meses que abarcan los gráficos cuando no coinciden con el periodo elegido.
+    let chartWindowLabel: String?
     let monthlyBalancePoints: [MonthlyBalancePoint]
     let patrimonyEvolutionPoints: [PatrimonySeriesPoint]
     let expenseByCategory: [CategoryAmountDatum]
@@ -107,17 +109,37 @@ private struct PatrimonySeriesPoint: Identifiable {
     var id: Date { date }
 }
 
-private struct ComparisonVariation {
-    let trend: ComparisonTrend
-    let value: String?
-    let color: Color
+private extension Decimal {
+    var chartValue: Double {
+        (self as NSDecimalNumber).doubleValue
+    }
+
+    func signedCurrency(code: String) -> String {
+        self > 0 ? "+\(asCurrency(code: code))" : asCurrency(code: code)
+    }
 }
 
-private enum ComparisonTrend {
-    case up
-    case down
-    case neutral
-    case unknown
+private enum StatsChart {
+    static let spanish = Locale(identifier: "es_ES")
+
+    static func axisAmount(_ value: Double, currencyCode: String) -> String {
+        if UserDefaults.standard.bool(forKey: HideBalances.storageKey) { return "•••" }
+
+        let symbol = AppCurrency.symbol(for: currencyCode)
+        let decimals = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2)).locale(spanish)
+        if abs(value) >= 1_000_000 {
+            return "\((value / 1_000_000).formatted(decimals)) M\(symbol)"
+        }
+        let number = value == value.rounded() ? Int(value).grouped() : value.formatted(decimals)
+        return "\(number) \(symbol)"
+    }
+
+    /// Ajusta la escala a los datos para que se aprecien los cambios.
+    static func yDomain(for values: [Double]) -> ClosedRange<Double> {
+        guard let minimum = values.min(), let maximum = values.max() else { return 0...1 }
+        let padding = max((maximum - minimum) * 0.15, abs(maximum) * 0.005, 1)
+        return (minimum - padding)...(maximum + padding)
+    }
 }
 
 private enum MovementDateFilter: String, CaseIterable, Identifiable {
@@ -155,20 +177,17 @@ private enum MovementDateFilter: String, CaseIterable, Identifiable {
 }
 
 struct MovementStatsView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
     @Query(sort: \Movement.occurredAt, order: .reverse) private var movements: [Movement]
-    @Query(sort: \BankAccount.name) private var accounts: [BankAccount]
+    @Query(sort: [SortDescriptor(\BankAccount.name)]) private var accounts: [BankAccount]
     @Query(sort: \InvestmentSnapshot.snapshotDate, order: .forward) private var snapshots: [InvestmentSnapshot]
 
     @State private var selectedDomain: StatsDomain = .movements
     @State private var selectedDateFilter: MovementDateFilter = .currentMonth
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
-    @State private var showingCustomPeriodSheet = false
-    @State private var customPeriodMode: CustomPeriodMode = .month
-    @State private var customMonthDraft: Int = Calendar.current.component(.month, from: Date())
-    @State private var customYearDraft: Int = Calendar.current.component(.year, from: Date())
+    @State private var showingPeriodPicker = false
     @State private var showingWrappedHistory = false
 
     private var calendar: Calendar { .current }
@@ -189,24 +208,8 @@ struct MovementStatsView: View {
         formatter.locale = Locale(identifier: "es_ES")
         let symbols = formatter.monthSymbols ?? []
         return symbols.enumerated().map { index, symbol in
-            let capitalized = symbol.prefix(1).uppercased() + symbol.dropFirst()
-            return (index + 1, capitalized)
+            (index + 1, symbol.sentenceCased)
         }
-    }
-
-    private var quickFilterChips: [(MovementDateFilter, String)] {
-        [
-            (.all, "Todo"),
-            (.currentMonth, "Mes actual"),
-            (.previousMonth, "Último mes"),
-            (.last3Months, "Últimos 3 meses"),
-            (.currentYear, "Año actual"),
-            (.previousYear, "Último año")
-        ]
-    }
-
-    private var isCustomFilterActive: Bool {
-        selectedDateFilter == .specificMonth || selectedDateFilter == .specificYear
     }
 
     private var activeInterval: DateInterval? {
@@ -312,45 +315,47 @@ struct MovementStatsView: View {
         return []
     }
 
-    private var comparisonPeriodLabel: String {
+    private func comparisonTitle(for interval: DateInterval) -> String {
         switch selectedDateFilter {
-        case .all:
-            return "Sin comparación"
-        case .currentMonth, .specificMonth:
-            return "Mes anterior"
-        case .previousMonth:
-            return "Mes previo"
-        case .last3Months:
-            return "3 meses previos"
-        case .currentYear, .specificYear:
-            return "Año anterior"
-        case .previousYear:
-            return "Año previo"
+        case .last3Months, .all:
+            return "Comparado con los 3 meses previos"
+        case .currentMonth, .previousMonth, .specificMonth:
+            return "Comparado con \(monthYear(interval.start))"
+        case .currentYear, .previousYear, .specificYear:
+            return "Comparado con \(calendar.component(.year, from: interval.start))"
         }
     }
 
-    private func monthlyAnalysisInterval(at now: Date, activeInterval: DateInterval?) -> DateInterval {
-        if let activeInterval {
-            let end = activeInterval.end < now ? activeInterval.end : now
-            return DateInterval(start: activeInterval.start, end: end)
+    private func monthYear(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.wide).year().locale(StatsChart.spanish))
+    }
+
+    /// Con menos de seis meses elegidos, los gráficos enseñan los seis que terminan en el periodo.
+    private func chartWindow(at now: Date, activeInterval: DateInterval?) -> (interval: DateInterval, label: String?) {
+        let currentMonth = startOfMonth(for: now)
+
+        guard let activeInterval else {
+            let start = calendar.date(byAdding: .month, value: -11, to: currentMonth) ?? currentMonth
+            return (DateInterval(start: start, end: now), "Últimos 12 meses")
         }
 
-        let startOfCurrentMonth = startOfMonth(for: now)
-        let start = calendar.date(byAdding: .month, value: -11, to: startOfCurrentMonth) ?? startOfCurrentMonth
-        return DateInterval(start: start, end: now)
+        let end = activeInterval.start < now ? min(activeInterval.end, now) : activeInterval.end
+        let interval = DateInterval(start: activeInterval.start, end: end)
+        let months = monthStarts(in: interval)
+        guard months.count < 6,
+              let lastMonth = months.last,
+              let start = calendar.date(byAdding: .month, value: -5, to: lastMonth) else {
+            return (interval, nil)
+        }
+
+        let label = lastMonth == currentMonth
+            ? "Últimos 6 meses"
+            : "6 meses hasta \(lastMonth.formatted(.dateTime.month(.abbreviated).year().locale(StatsChart.spanish)))"
+        return (DateInterval(start: start, end: end), label)
     }
 
     private var latestWrappedMonth: WrappedMonth? {
         MonthlyWrappedService.latestClosedMonth(from: movements)
-    }
-
-    private var hasPendingWrapped: Bool {
-        guard let latestWrappedMonth else { return false }
-        return !MonthlyWrappedService.hasSeen(month: latestWrappedMonth)
-    }
-
-    private var monthlyAnalysisLabel: String {
-        selectedDateFilter == .all ? "Últimos 12 meses" : activePeriodLabel
     }
 
     private func monthlyBalancePoints(in interval: DateInterval) -> [MonthlyBalancePoint] {
@@ -387,9 +392,8 @@ struct MovementStatsView: View {
     private func patrimonyEvolutionPoints(in interval: DateInterval, now: Date) -> [PatrimonySeriesPoint] {
         guard !accounts.isEmpty else { return [] }
 
-        var pointDates = monthStarts(in: interval)
-
-        let intervalEnd = interval.end < now ? interval.end : now
+        let intervalEnd = min(interval.end, now)
+        var pointDates = monthStarts(in: interval).filter { $0 <= intervalEnd }
 
         if pointDates.isEmpty {
             pointDates = [intervalEnd]
@@ -397,8 +401,7 @@ struct MovementStatsView: View {
             pointDates.append(intervalEnd)
         }
 
-        let points = makePatrimonySeries(pointDates: pointDates)
-        return points
+        return makePatrimonySeries(pointDates: pointDates)
     }
 
     private func makeMovementStatsDerivedData() -> MovementStatsDerivedData {
@@ -412,14 +415,15 @@ struct MovementStatsView: View {
         let comparisonMovements = currentComparisonInterval.map { interval in
             movements.filter { interval.contains($0.occurredAt) }
         } ?? []
-        let analysisInterval = monthlyAnalysisInterval(at: now, activeInterval: selectedInterval)
+        let window = chartWindow(at: now, activeInterval: selectedInterval)
 
         return MovementStatsDerivedData(
             currentTotals: currentTotals,
             comparisonInterval: currentComparisonInterval,
             comparisonTotals: movementTotals(for: comparisonMovements),
-            monthlyBalancePoints: monthlyBalancePoints(in: analysisInterval),
-            patrimonyEvolutionPoints: patrimonyEvolutionPoints(in: analysisInterval, now: now),
+            chartWindowLabel: window.label,
+            monthlyBalancePoints: monthlyBalancePoints(in: window.interval),
+            patrimonyEvolutionPoints: patrimonyEvolutionPoints(in: window.interval, now: now),
             expenseByCategory: categoryData(for: .expense, movements: selectedMovements),
             incomeByCategory: categoryData(for: .income, movements: selectedMovements)
         )
@@ -524,55 +528,38 @@ struct MovementStatsView: View {
         return Array(result.reversed())
     }
 
-    private var pageBackground: LinearGradient {
-        if colorScheme == .dark {
-            return LinearGradient(
-                colors: [
-                    Color(red: 0.06, green: 0.08, blue: 0.12),
-                    Color(red: 0.09, green: 0.12, blue: 0.18)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-
-        return LinearGradient(
-            colors: [
-                Color(red: 0.95, green: 0.97, blue: 1.0),
-                Color(red: 0.92, green: 0.95, blue: 0.99)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    domainSection
-                    periodSection
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(spacing: 12) {
+                        domainPicker
+                        periodRow
+                    }
 
                     if selectedDomain == .movements {
-                        movementsContent(data: makeMovementStatsDerivedData())
+                        movementsContent
                     } else {
                         investmentsContent
                     }
                 }
-                .padding()
+                .padding(16)
                 .padding(.bottom, 24)
                 .containerRelativeFrame(.horizontal)
             }
             .financeGlassPageBackground()
             .navigationTitle("Estadísticas")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    FinanceCloseButton { dismiss() }
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingWrappedHistory = true
                     } label: {
-                        Label("Resumen", systemImage: "sparkles.rectangle.stack")
-                            .labelStyle(.iconOnly)
-                            .financeToolbarIconStyle()
+                        Image(systemName: "calendar.badge.clock")
                     }
                     .disabled(latestWrappedMonth == nil)
                     .accessibilityLabel("Abrir resumen mensual")
@@ -583,16 +570,13 @@ struct MovementStatsView: View {
                     selectedYear = first
                 }
             }
-            .sheet(isPresented: $showingCustomPeriodSheet) {
-                CustomPeriodSheet(
+            .sheet(isPresented: $showingPeriodPicker) {
+                PeriodPickerSheet(
+                    filter: $selectedDateFilter,
+                    month: $selectedMonth,
+                    year: $selectedYear,
                     monthOptions: monthOptions,
-                    availableYears: availableYears,
-                    mode: $customPeriodMode,
-                    selectedMonth: $customMonthDraft,
-                    selectedYear: $customYearDraft,
-                    onApply: {
-                        applyCustomFilter()
-                    }
+                    availableYears: availableYears
                 )
             }
             .sheet(isPresented: $showingWrappedHistory) {
@@ -601,19 +585,56 @@ struct MovementStatsView: View {
         }
     }
 
-    private var domainSection: some View {
+    private var domainPicker: some View {
         Picker("Ámbito", selection: $selectedDomain) {
             ForEach(StatsDomain.allCases) { domain in
                 Text(domain.displayName).tag(domain)
             }
         }
         .pickerStyle(.segmented)
-        .padding(4)
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.row)
     }
 
+    private var periodRow: some View {
+        FinanceSelectionRow("Periodo", value: periodTitle, detail: periodDetail) {
+            showingPeriodPicker = true
+        }
+        .financeGlassCard()
+    }
+
+    private var periodTitle: String {
+        switch selectedDateFilter {
+        case .specificMonth:
+            return activeInterval.map { monthYear($0.start).sentenceCased } ?? selectedDateFilter.displayName
+        case .specificYear:
+            return "Año \(selectedYear)"
+        default:
+            return selectedDateFilter.displayName
+        }
+    }
+
+    private var periodDetail: String? {
+        guard let activeInterval else { return nil }
+
+        switch selectedDateFilter {
+        case .currentMonth, .previousMonth:
+            return monthYear(activeInterval.start).sentenceCased
+        case .last3Months:
+            return "Desde el \(activeInterval.start.asSpanishShortDate())"
+        case .currentYear, .previousYear:
+            return String(calendar.component(.year, from: activeInterval.start))
+        case .all, .specificMonth, .specificYear:
+            return nil
+        }
+    }
+
+    private var chartSelectionResetID: String {
+        "\(selectedDateFilter.rawValue)-\(selectedMonth)-\(selectedYear)"
+    }
+
+    // MARK: - Movimientos
+
     @ViewBuilder
-    private func movementsContent(data: MovementStatsDerivedData) -> some View {
+    private var movementsContent: some View {
         if movements.isEmpty {
             FinanceEmptyStateContent(
                 "Sin movimientos",
@@ -623,46 +644,162 @@ struct MovementStatsView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 36)
         } else {
-            wrappedBannerCard
+            let data = makeMovementStatsDerivedData()
 
-            summaryCard(data: data)
-
-            comparisonCard(data: data)
-
-            monthlyBalanceCard(data: data)
-
-            patrimonyEvolutionCard(data: data)
+            totalsBlock(data.currentTotals)
 
             CategoryPieChart(
                 title: "Gastos por categoría",
-                emptyTitle: "Sin gastos en este periodo",
-                emptyDescription: "Cambia el filtro de fechas para ver otra ventana temporal.",
+                emptyText: "No hay gastos en este periodo.",
                 data: data.expenseByCategory,
                 currencyCode: appCurrencyCode
             )
 
             CategoryPieChart(
                 title: "Ingresos por categoría",
-                emptyTitle: "Sin ingresos en este periodo",
-                emptyDescription: "Cambia el filtro de fechas para ver otra ventana temporal.",
+                emptyText: "No hay ingresos en este periodo.",
                 data: data.incomeByCategory,
                 currencyCode: appCurrencyCode
             )
+
+            monthlyBalanceBlock(points: data.monthlyBalancePoints, windowLabel: data.chartWindowLabel)
+
+            FinanceBlock("Patrimonio") {
+                PatrimonyChartContentView(
+                    points: data.patrimonyEvolutionPoints,
+                    currencyCode: appCurrencyCode,
+                    selectionResetID: chartSelectionResetID
+                )
+            } accessory: {
+                windowText(data.chartWindowLabel)
+            }
+
+            comparisonBlock(data: data)
+        }
+    }
+
+    private func totalsBlock(_ totals: MovementPeriodTotals) -> some View {
+        FinanceBlock("Totales") {
+            FinanceValueRow("Ingresos", value: totals.income.asCurrency(code: appCurrencyCode), valueColor: .green)
+            FinanceValueRow("Gastos", value: totals.expense.asCurrency(code: appCurrencyCode))
+            FinanceValueRow(
+                "Balance",
+                value: totals.net.asCurrency(code: appCurrencyCode),
+                valueColor: totals.net.isNegative ? .red : .primary
+            )
+            if let savingsRate = totals.savingsRate {
+                FinanceValueRow("Tasa de ahorro", value: FinancePercent.text(savingsRate))
+            }
+            FinanceValueRow("Movimientos", value: totals.movementCount.grouped())
         }
     }
 
     @ViewBuilder
-    private var wrappedBannerCard: some View {
-        if let latestWrappedMonth {
-            WrappedAccessBannerCard(
-                title: hasPendingWrapped ? "Tu resumen de \(latestWrappedMonth.longLabel) está listo" : "Explora tus resúmenes",
-                subtitle: hasPendingWrapped ? "Abre el resumen del mes y consulta sus estadísticas" : "Consulta meses anteriores cuando quieras",
-                hasPendingWrapped: hasPendingWrapped
-            ) {
-                showingWrappedHistory = true
+    private func windowText(_ label: String?) -> some View {
+        if let label {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+    }
+
+    private func monthlyBalanceBlock(points: [MonthlyBalancePoint], windowLabel: String?) -> some View {
+        FinanceBlock("Balance por meses") {
+            if points.allSatisfy({ $0.income == 0 && $0.expense == 0 }) {
+                Text("No hay ingresos ni gastos en estos meses.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Chart(points) { point in
+                    BarMark(
+                        x: .value("Mes", point.monthStart, unit: .month),
+                        y: .value("Importe", point.income.chartValue)
+                    )
+                    .position(by: .value("Serie", "Ingresos"))
+                    .foregroundStyle(by: .value("Serie", "Ingresos"))
+                    .cornerRadius(3)
+
+                    BarMark(
+                        x: .value("Mes", point.monthStart, unit: .month),
+                        y: .value("Importe", point.expense.chartValue)
+                    )
+                    .position(by: .value("Serie", "Gastos"))
+                    .foregroundStyle(by: .value("Serie", "Gastos"))
+                    .cornerRadius(3)
+
+                    LineMark(
+                        x: .value("Mes", point.monthStart, unit: .month),
+                        y: .value("Importe", point.net.chartValue)
+                    )
+                    .foregroundStyle(by: .value("Serie", "Balance"))
+                    .symbol(.circle)
+                    .symbolSize(28)
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+                }
+                .frame(height: 220)
+                .chartForegroundStyleScale([
+                    "Ingresos": Color.green,
+                    "Gastos": Color.secondary.opacity(0.5),
+                    "Balance": Color.financeAccent
+                ])
+                .chartLegend(position: .bottom, alignment: .leading)
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .month)) { _ in
+                        AxisValueLabel(
+                            format: .dateTime.month(.abbreviated).locale(StatsChart.spanish),
+                            centered: true,
+                            collisionResolution: .greedy
+                        )
+                    }
+                }
+                .statsAmountAxis(currencyCode: appCurrencyCode)
+            }
+        } accessory: {
+            windowText(windowLabel)
+        }
+    }
+
+    @ViewBuilder
+    private func comparisonBlock(data: MovementStatsDerivedData) -> some View {
+        if let interval = data.comparisonInterval {
+            let current = data.currentTotals
+            let previous = data.comparisonTotals
+
+            FinanceBlock(comparisonTitle(for: interval)) {
+                comparisonRow("Ingresos", current: current.income, previous: previous.income, highlightsIncrease: true)
+                comparisonRow("Gastos", current: current.expense, previous: previous.expense)
+                comparisonRow("Balance", current: current.net, previous: previous.net, highlightsIncrease: true)
+
+                if current.savingsRate != nil || previous.savingsRate != nil {
+                    FinanceValueRow(
+                        "Tasa de ahorro",
+                        value: data.savingsRateDelta.map { FinancePercent.points($0) } ?? "—",
+                        detail: "Antes \(previous.savingsRate.map { FinancePercent.text($0) } ?? "sin ingresos")",
+                        valueColor: (data.savingsRateDelta ?? 0) > 0 ? .green : .primary
+                    )
+                }
             }
         }
     }
+
+    private func comparisonRow(
+        _ title: String,
+        current: Decimal,
+        previous: Decimal,
+        highlightsIncrease: Bool = false
+    ) -> some View {
+        let delta = current - previous
+        return FinanceValueRow(
+            title,
+            value: delta == 0 ? "Igual" : delta.signedCurrency(code: appCurrencyCode),
+            detail: "Antes \(previous.asCurrency(code: appCurrencyCode))",
+            valueColor: highlightsIncrease && delta > 0 ? .green : .primary
+        )
+    }
+
+    // MARK: - Inversiones
 
     @ViewBuilder
     private var investmentsContent: some View {
@@ -670,7 +807,7 @@ struct MovementStatsView: View {
             FinanceEmptyStateContent(
                 "Sin cuentas de inversión",
                 systemImage: "chart.line.uptrend.xyaxis",
-                description: Text("Crea una cuenta de tipo Inversión para visualizar evolución y rentabilidad")
+                description: Text("Crea una cuenta de tipo Inversión para ver su evolución y rentabilidad")
             )
             .frame(maxWidth: .infinity)
             .padding(.top, 36)
@@ -678,18 +815,16 @@ struct MovementStatsView: View {
             let series = investmentSeries
 
             if series.isEmpty {
-                VStack(spacing: 12) {
+                VStack(spacing: 16) {
                     FinanceEmptyStateContent(
                         "Sin datos para este periodo",
                         systemImage: "calendar.badge.exclamationmark",
-                        description: Text("Prueba otro periodo o registra valores de inversión para las fechas seleccionadas")
+                        description: Text("Elige otro periodo o registra el valor de tus inversiones en esas fechas")
                     )
 
                     if selectedDateFilter != .all {
-                        Button {
+                        Button("Ver todo") {
                             selectedDateFilter = .all
-                        } label: {
-                            Label("Ver todo", systemImage: "calendar")
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -697,438 +832,96 @@ struct MovementStatsView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 36)
             } else {
-                investmentSummaryCard(for: series)
-                InvestmentChartCardView(
-                    series: series,
-                    currencyCode: appCurrencyCode,
-                    selectionResetID: "\(selectedDateFilter.rawValue)-\(selectedMonth)-\(selectedYear)"
-                )
-                investmentBreakdownCard(rows: investmentBreakdownByAccount)
-            }
-        }
-    }
+                investmentReturnBlock(for: series)
 
-    private var periodSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            FinanceGlassSectionHeader(title: "Periodo", systemImage: "calendar", subtitle: "Filtra la ventana temporal")
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(quickFilterChips, id: \.0) { filter, title in
-                        periodChip(title: title, isSelected: selectedDateFilter == filter) {
-                            selectedDateFilter = filter
-                        }
-                    }
-
-                    periodChip(title: "Personalizado", isSelected: isCustomFilterActive) {
-                        prepareCustomDrafts()
-                        showingCustomPeriodSheet = true
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(activePeriodLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                if isCustomFilterActive {
-                    Button("Editar") {
-                        prepareCustomDrafts()
-                        showingCustomPeriodSheet = true
-                    }
-                    .font(.caption)
-                }
-            }
-        }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-    }
-
-    private var activePeriodLabel: String {
-        switch selectedDateFilter {
-        case .currentMonth:
-            return "Mes actual"
-        case .previousMonth:
-            return "Último mes"
-        case .last3Months:
-            return "Últimos 3 meses"
-        case .currentYear:
-            return "Año actual"
-        case .previousYear:
-            return "Último año"
-        case .specificMonth:
-            return "\(monthName(for: selectedMonth)) \(selectedYear)"
-        case .specificYear:
-            return "Año \(selectedYear)"
-        case .all:
-            return "Todo"
-        }
-    }
-
-    private func monthName(for month: Int) -> String {
-        monthOptions.first(where: { $0.0 == month })?.1 ?? "Mes"
-    }
-
-    private func periodChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline)
-                .fontWeight(.medium)
-                .foregroundStyle(isSelected ? .white : (colorScheme == .dark ? .white : .primary))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    isSelected
-                    ? Color.accentColor
-                    : (colorScheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.7))
-                )
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(
-                            isSelected ? Color.clear : (colorScheme == .dark ? Color.white.opacity(0.14) : Color.blue.opacity(0.10)),
-                            lineWidth: 1
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func prepareCustomDrafts() {
-        switch selectedDateFilter {
-        case .specificMonth:
-            customPeriodMode = .month
-        case .specificYear:
-            customPeriodMode = .year
-        default:
-            customPeriodMode = .month
-        }
-
-        customMonthDraft = selectedMonth
-        customYearDraft = selectedYear
-    }
-
-    private func applyCustomFilter() {
-        selectedMonth = customMonthDraft
-        selectedYear = customYearDraft
-        selectedDateFilter = customPeriodMode == .month ? .specificMonth : .specificYear
-    }
-
-    private func summaryCard(data: MovementStatsDerivedData) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Resumen del periodo", systemImage: "chart.line.uptrend.xyaxis")
-                .font(.headline)
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                StatTile(title: "Ingresos", value: data.currentTotals.income.asCurrency(code: appCurrencyCode), tint: .green)
-                StatTile(title: "Gastos", value: data.currentTotals.expense.asCurrency(code: appCurrencyCode), tint: .red)
-                StatTile(title: "Balance", value: data.currentTotals.net.asCurrency(code: appCurrencyCode), tint: data.currentTotals.net >= 0 ? .green : .red)
-                StatTile(title: "Tasa de ahorro", value: data.currentTotals.savingsRate.map(formatPercent) ?? "-", tint: (data.currentTotals.savingsRate ?? 0).isNegative ? .red : .green)
-                StatTile(title: "Movimientos", value: "\(data.currentTotals.movementCount)", tint: .blue)
-            }
-        }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-    }
-
-    @ViewBuilder
-    private func comparisonCard(data: MovementStatsDerivedData) -> some View {
-        if selectedDateFilter == .all || data.comparisonInterval == nil {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Comparativa entre periodos", systemImage: "rectangle.split.2x1")
-                    .font(.headline)
-
-                Text("Selecciona un periodo concreto para comparar contra su equivalente anterior.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                Label("Comparativa entre periodos", systemImage: "rectangle.split.2x1")
-                    .font(.headline)
-
-                Text("\(activePeriodLabel) vs \(comparisonPeriodLabel)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    ComparisonMetricCard(
-                        title: "Ingresos",
-                        currentValue: data.currentTotals.income.asCurrency(code: appCurrencyCode),
-                        previousValue: data.comparisonTotals.income.asCurrency(code: appCurrencyCode),
-                        variation: comparisonVariation(
-                            delta: data.currentTotals.income - data.comparisonTotals.income,
-                            positiveIsGood: true,
-                            formattedValue: formatSignedCurrency(data.currentTotals.income - data.comparisonTotals.income)
-                        )
-                    )
-
-                    ComparisonMetricCard(
-                        title: "Gastos",
-                        currentValue: data.currentTotals.expense.asCurrency(code: appCurrencyCode),
-                        previousValue: data.comparisonTotals.expense.asCurrency(code: appCurrencyCode),
-                        variation: comparisonVariation(
-                            delta: data.currentTotals.expense - data.comparisonTotals.expense,
-                            positiveIsGood: false,
-                            formattedValue: formatSignedCurrency(data.currentTotals.expense - data.comparisonTotals.expense)
-                        )
-                    )
-
-                    ComparisonMetricCard(
-                        title: "Balance",
-                        currentValue: data.currentTotals.net.asCurrency(code: appCurrencyCode),
-                        previousValue: data.comparisonTotals.net.asCurrency(code: appCurrencyCode),
-                        variation: comparisonVariation(
-                            delta: data.currentTotals.net - data.comparisonTotals.net,
-                            positiveIsGood: true,
-                            formattedValue: formatSignedCurrency(data.currentTotals.net - data.comparisonTotals.net)
-                        )
-                    )
-
-                    ComparisonMetricCard(
-                        title: "Tasa ahorro",
-                        currentValue: data.currentTotals.savingsRate.map(formatPercent) ?? "-",
-                        previousValue: data.comparisonTotals.savingsRate.map(formatPercent) ?? "-",
-                        variation: comparisonVariation(
-                            delta: data.savingsRateDelta,
-                            positiveIsGood: true,
-                            formattedValue: data.savingsRateDelta.map(formatSignedPercent)
-                        )
+                FinanceBlock("Evolución") {
+                    InvestmentChartContentView(
+                        series: series,
+                        currencyCode: appCurrencyCode,
+                        selectionResetID: chartSelectionResetID
                     )
                 }
+
+                investmentBreakdownBlock(rows: investmentBreakdownByAccount)
             }
-            .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
         }
     }
 
-    private func monthlyBalanceCard(data: MovementStatsDerivedData) -> some View {
-        let points = data.monthlyBalancePoints
+    private func investmentReturnBlock(for series: [InvestmentSeriesPoint]) -> some View {
+        let invested = series.last?.invested ?? 0
+        let profit = (series.last?.market ?? 0) - invested
+        let returnPercent: Decimal? = invested > 0 ? (profit / invested) * 100 : nil
 
-        return VStack(alignment: .leading, spacing: 12) {
-            Label("Balance mensual", systemImage: "chart.bar.xaxis")
-                .font(.headline)
-
-            Text("Periodo: \(monthlyAnalysisLabel)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if points.allSatisfy({ $0.income == 0 && $0.expense == 0 }) {
-                FinanceEmptyStateContent(
-                    "Sin datos para este periodo",
-                    systemImage: "chart.bar.doc.horizontal",
-                    description: Text("Registra ingresos o gastos para visualizar el balance mensual.")
-                )
-            } else {
-                Chart {
-                    ForEach(points) { point in
-                        BarMark(
-                            x: .value("Mes", point.monthStart, unit: .month),
-                            y: .value("Importe", decimalAsDouble(point.income))
-                        )
-                        .position(by: .value("Serie", "Ingresos"))
-                        .foregroundStyle(by: .value("Serie", "Ingresos"))
-
-                        BarMark(
-                            x: .value("Mes", point.monthStart, unit: .month),
-                            y: .value("Importe", decimalAsDouble(point.expense))
-                        )
-                        .position(by: .value("Serie", "Gastos"))
-                        .foregroundStyle(by: .value("Serie", "Gastos"))
-
-                        LineMark(
-                            x: .value("Mes", point.monthStart, unit: .month),
-                            y: .value("Balance", decimalAsDouble(point.net))
-                        )
-                        .foregroundStyle(Color.blue)
-                        .interpolationMethod(.catmullRom)
-                        .lineStyle(StrokeStyle(lineWidth: 2.2))
-                    }
-                }
-                .frame(height: 240)
-                .chartForegroundStyleScale([
-                    "Ingresos": Color.green,
-                    "Gastos": Color.red
-                ])
-                .chartLegend(position: .bottom, alignment: .leading)
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                        AxisValueLabel(format: .dateTime.month(.abbreviated))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                        AxisGridLine()
-                            .foregroundStyle(.secondary.opacity(0.2))
-                        AxisValueLabel {
-                            if let amount = value.as(Double.self) {
-                                Text(formatAxisCurrency(amount))
-                                    .font(.caption2)
-                            }
-                        }
-                    }
-                }
-
-                HStack {
-                    Text("Balance del periodo")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(data.currentTotals.net.asCurrency(code: appCurrencyCode))
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(data.currentTotals.net.isNegative ? .red : .green)
-                }
-            }
-        }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-    }
-
-    private func patrimonyEvolutionCard(data: MovementStatsDerivedData) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Evolución de patrimonio", systemImage: "chart.xyaxis.line")
-                .font(.headline)
-
-            Text("Periodo: \(monthlyAnalysisLabel). Solo saldos de cuentas, sin deudas.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            PatrimonyChartContentView(
-                points: data.patrimonyEvolutionPoints,
-                currencyCode: appCurrencyCode,
-                selectionResetID: "\(selectedDateFilter.rawValue)-\(selectedMonth)-\(selectedYear)"
+        return FinanceBlock("Rentabilidad") {
+            FinanceValueRow(
+                profit.isNegative ? "Pérdida" : "Ganancia",
+                value: profit.signedCurrency(code: appCurrencyCode),
+                detail: returnPercent.map { FinancePercent.text($0, signed: true) },
+                valueColor: returnColor(profit)
             )
-        }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-    }
 
-    private func investmentSummaryCard(for series: [InvestmentSeriesPoint]) -> some View {
-        let latestPoint = series.last
-        let totalInvested = latestPoint?.invested ?? 0
-        let totalMarket = latestPoint?.market ?? 0
-        let totalProfit = totalMarket - totalInvested
-        let totalReturnPercent: Decimal? = totalInvested > 0
-            ? (totalProfit / totalInvested) * 100
-            : nil
-        let maximumReturn = InvestmentDailyTotal.maximumReturnPercent(in: series)
+            if let annualized = InvestmentReturnService.annualizedReturn(from: filteredInvestmentSnapshots) {
+                FinanceValueRow(
+                    "Al año",
+                    value: FinancePercent.text(annualized.percent, signed: true),
+                    detail: "\(annualized.profitText(currencyCode: appCurrencyCode))\n\(annualized.noteText)",
+                    valueColor: returnColor(annualized.percent)
+                )
+            }
 
-        return VStack(alignment: .leading, spacing: 12) {
-            Label("Resumen de inversión", systemImage: "chart.line.uptrend.xyaxis")
-                .font(.headline)
-
-            VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    StatTile(title: "Invertido", value: totalInvested.asCurrency(code: appCurrencyCode), tint: .orange)
-                    StatTile(title: "Mercado", value: totalMarket.asCurrency(code: appCurrencyCode), tint: .blue)
-                }
-
-                HStack(spacing: 12) {
-                    StatTile(title: "Rentabilidad", value: totalProfit.asCurrency(code: appCurrencyCode), tint: totalProfit.isNegative ? .red : .green)
-                    StatTile(
-                        title: "Rentabilidad %",
-                        value: totalReturnPercent.map(formatPercent) ?? "-",
-                        tint: (totalReturnPercent ?? 0).isNegative ? .red : .green
-                    )
-                }
-
-                StatTile(
-                    title: "Máxima rentabilidad",
-                    value: maximumReturn.map { formatPercent($0.value) } ?? "-",
-                    tint: (maximumReturn?.value ?? 0).isNegative ? .red : .green,
-                    secondarySubtitle: maximumReturn?.monetaryValue.map {
-                        "Equivale a \($0.asCurrency(code: appCurrencyCode))"
-                    },
-                    subtitle: maximumReturn.map { "Registrada el \($0.date.asSpanishShortDate())" }
+            if let maximum = InvestmentDailyTotal.maximumReturnPercent(in: series) {
+                FinanceValueRow(
+                    "Máxima",
+                    value: FinancePercent.text(maximum.value, signed: true),
+                    detail: [
+                        maximum.monetaryValue?.signedCurrency(code: appCurrencyCode),
+                        "el \(maximum.date.asSpanishShortDate())"
+                    ].compactMap { $0 }.joined(separator: " "),
+                    valueColor: returnColor(maximum.value)
                 )
             }
         }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
     }
 
-    private func investmentBreakdownCard(rows: [InvestmentAccountPerformance]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Rentabilidad por cuenta", systemImage: "building.columns")
-                .font(.headline)
-
+    private func investmentBreakdownBlock(rows: [InvestmentAccountPerformance]) -> some View {
+        FinanceBlock("Rentabilidad por cuenta") {
             ForEach(rows) { row in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(row.accountName)
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-
-                        Spacer()
-
-                        Text(row.profit.asCurrency(code: appCurrencyCode))
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(row.profit.isNegative ? .red : .green)
-                    }
-
-                    HStack {
                         Text(row.bankName)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-
-                        Spacer()
-
-                        Text(row.returnPercent.map(formatPercent) ?? "-")
-                            .font(.caption)
-                            .foregroundStyle(row.profit.isNegative ? .red : .green)
                     }
+
+                    Spacer(minLength: 8)
+
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(row.profit.signedCurrency(code: appCurrencyCode))
+                            .fontWeight(.medium)
+                            .foregroundStyle(returnColor(row.profit))
+                        if let returnPercent = row.returnPercent {
+                            Text(FinancePercent.text(returnPercent, signed: true))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 }
+                .font(.subheadline)
+                .accessibilityElement(children: .combine)
 
                 if row.id != rows.last?.id {
                     Divider()
                 }
             }
         }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
     }
 
-    private func formatAxisCurrency(_ value: Double) -> String {
-        let absValue = abs(value)
-
-        if absValue >= 1_000_000 {
-            return "\(formatCompact(value / 1_000_000))M"
-        }
-
-        if absValue >= 1_000 {
-            return "\(formatCompact(value / 1_000))k"
-        }
-
-        return Decimal(value).asCurrency(code: appCurrencyCode)
-    }
-
-    private func formatCompact(_ value: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "es_ES")
-        formatter.maximumFractionDigits = 1
-        formatter.minimumFractionDigits = 0
-        formatter.groupingSeparator = "."
-        formatter.decimalSeparator = ","
-        return formatter.string(from: NSNumber(value: value)) ?? "0"
-    }
-
-    private func formatPercent(_ value: Decimal) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "es_ES")
-        formatter.maximumFractionDigits = 2
-        formatter.minimumFractionDigits = 2
-        formatter.groupingSeparator = "."
-        formatter.decimalSeparator = ","
-        let formatted = formatter.string(from: value as NSDecimalNumber) ?? "0,00"
-        return "\(formatted)%"
-    }
-
-    private func decimalAsDouble(_ value: Decimal) -> Double {
-        (value as NSDecimalNumber).doubleValue
+    private func returnColor(_ value: Decimal) -> Color {
+        value == 0 ? .primary : (value.isNegative ? .red : .green)
     }
 
     private func movementTotals(for movements: [Movement]) -> MovementPeriodTotals {
@@ -1167,51 +960,6 @@ struct MovementStatsView: View {
         }
 
         return months
-    }
-
-    private func formatSignedCurrency(_ value: Decimal) -> String {
-        if value > 0 {
-            return "+\(value.asCurrency(code: appCurrencyCode))"
-        }
-        return value.asCurrency(code: appCurrencyCode)
-    }
-
-    private func formatSignedPercent(_ value: Decimal) -> String {
-        if value > 0 {
-            return "+\(formatPercent(value))"
-        }
-        return formatPercent(value)
-    }
-
-    private func comparisonVariation(
-        delta: Decimal?,
-        positiveIsGood: Bool,
-        formattedValue: String?
-    ) -> ComparisonVariation {
-        guard let delta else {
-            return ComparisonVariation(
-                trend: .unknown,
-                value: nil,
-                color: .secondary
-            )
-        }
-
-        if delta == 0 {
-            return ComparisonVariation(
-                trend: .neutral,
-                value: nil,
-                color: .secondary
-            )
-        }
-
-        let isPositive = delta > 0
-        let isGood = positiveIsGood ? isPositive : !isPositive
-
-        return ComparisonVariation(
-            trend: isPositive ? .up : .down,
-            value: formattedValue,
-            color: isGood ? .green : .red
-        )
     }
 
     private func monthInterval(for date: Date) -> DateInterval? {
@@ -1282,291 +1030,107 @@ private struct PatrimonyChartContentView: View {
     let currencyCode: String
     let selectionResetID: String
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedDate: Date?
 
     private let xDomain: ClosedRange<Date>
     private let yDomain: ClosedRange<Double>
+    private let labelledMonths: [Date]
 
     init(points: [PatrimonySeriesPoint], currencyCode: String, selectionResetID: String) {
         self.points = points
         self.currencyCode = currencyCode
         self.selectionResetID = selectionResetID
-        self.xDomain = Self.chartXDomain(for: points)
-        self.yDomain = Self.chartYDomain(for: points)
+        self.xDomain = StatsChart.xDomain(for: points.map(\.date))
+        self.yDomain = StatsChart.yDomain(for: points.map(\.total.chartValue))
+        // El último punto es «hoy» o el cierre del periodo, no el comienzo de un mes nuevo.
+        self.labelledMonths = points.count > 1 ? points.dropLast().map(\.date) : points.map(\.date)
     }
 
     var body: some View {
-        let highlightedPoint = highlightedPoint(in: points)
-        let delta = points.last.map { last in
-            last.total - (points.first?.total ?? last.total)
-        } ?? 0
-
         Group {
-            if points.isEmpty {
-                FinanceEmptyStateContent(
-                    "Sin patrimonio para mostrar",
-                    systemImage: "chart.line.uptrend.xyaxis",
-                    description: Text("Crea al menos una cuenta para calcular la evolución del patrimonio.")
+            if let highlighted = points.first(where: { $0.date == selectedDate }) ?? points.last {
+                chart(highlighting: highlighted)
+
+                FinanceValueRow(
+                    highlighted.date.asSpanishShortDate(),
+                    value: highlighted.total.asCurrency(code: currencyCode),
+                    valueColor: highlighted.total.isNegative ? .red : .primary
                 )
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    Chart {
-                        ForEach(points) { point in
-                            AreaMark(
-                                x: .value("Fecha", point.date),
-                                yStart: .value("Base", yDomain.lowerBound),
-                                yEnd: .value("Patrimonio", decimalAsDouble(point.total))
-                            )
-                            .foregroundStyle(
-                                LinearGradient(
-                                    colors: [Color.blue.opacity(0.24), Color.blue.opacity(0.05)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
 
-                            LineMark(
-                                x: .value("Fecha", point.date),
-                                y: .value("Patrimonio", decimalAsDouble(point.total))
-                            )
-                            .foregroundStyle(Color.blue)
-                            .interpolationMethod(.catmullRom)
-                            .lineStyle(StrokeStyle(lineWidth: 2.4))
-                        }
-
-                        if let highlightedPoint {
-                            RuleMark(x: .value("Selección", highlightedPoint.date))
-                                .foregroundStyle(.secondary.opacity(0.35))
-                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-
-                            PointMark(
-                                x: .value("Fecha", highlightedPoint.date),
-                                y: .value("Patrimonio", decimalAsDouble(highlightedPoint.total))
-                            )
-                            .symbolSize(70)
-                            .foregroundStyle(Color.blue)
-                        }
-                    }
-                    .frame(height: 250)
-                    .chartXScale(domain: xDomain)
-                    .chartYScale(domain: yDomain)
-                    .chartPlotStyle { plot in
-                        plot.clipped()
-                    }
-                    .chartXAxis {
-                        AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
-                                .foregroundStyle(.secondary.opacity(0.25))
-                            AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .chartYAxis {
-                        AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                            AxisGridLine()
-                                .foregroundStyle(.secondary.opacity(0.2))
-                            AxisValueLabel {
-                                if let amount = value.as(Double.self) {
-                                    Text(formatAxisCurrency(amount))
-                                        .font(.caption2)
-                                }
-                            }
-                        }
-                    }
-                    .chartOverlay { proxy in
-                        GeometryReader { geometry in
-                            Rectangle()
-                                .fill(.clear)
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    DragGesture(minimumDistance: 0)
-                                        .onChanged { value in
-                                            updateSelection(at: value.location, proxy: proxy, geometry: geometry)
-                                        }
-                                        .onEnded { _ in
-                                            setSelectedDate(nil)
-                                        }
-                                )
-                        }
-                    }
-
-                    if let highlightedPoint {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Patrimonio a \(highlightedPoint.date.asSpanishShortDate())")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-
-                            Text(highlightedPoint.total.asCurrency(code: currencyCode))
-                                .font(.subheadline)
-                                .fontWeight(.semibold)
-
-                            HStack {
-                                Text("Cambio en el periodo")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(formatSignedCurrency(delta))
-                                    .font(.caption)
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(delta.isNegative ? .red : .green)
-                            }
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.82))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-
-                    if points.count <= 1, let firstPoint = points.first {
-                        Label(
-                            "Solo hay un registro (\(firstPoint.date.asSpanishShortDate())). Añade más histórico para ver tendencia.",
-                            systemImage: "info.circle"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
+                if points.count > 1, let first = points.first, let last = points.last {
+                    let change = last.total - first.total
+                    FinanceValueRow(
+                        "Cambio desde el \(first.date.asSpanishShortDate())",
+                        value: change.signedCurrency(code: currencyCode),
+                        valueColor: change > 0 ? .green : .primary
+                    )
                 }
+
+                Text("Suma tus cuentas, sin restar las deudas.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Crea al menos una cuenta para ver cómo cambia tu patrimonio.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
         }
         .onChange(of: selectionResetID) { _, _ in
-            setSelectedDate(nil)
+            selectedDate = nil
         }
     }
 
-    private static func chartXDomain(for points: [PatrimonySeriesPoint]) -> ClosedRange<Date> {
-        guard let first = points.first?.date, let last = points.last?.date else {
-            let now = Date()
-            return now...now
+    private func chart(highlighting highlighted: PatrimonySeriesPoint) -> some View {
+        Chart {
+            ForEach(points) { point in
+                LineMark(
+                    x: .value("Fecha", point.date),
+                    y: .value("Patrimonio", point.total.chartValue)
+                )
+                .foregroundStyle(Color.financeAccent)
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 2.4))
+            }
+
+            if selectedDate != nil {
+                RuleMark(x: .value("Selección", highlighted.date))
+                    .foregroundStyle(.secondary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+
+            PointMark(
+                x: .value("Fecha", highlighted.date),
+                y: .value("Patrimonio", highlighted.total.chartValue)
+            )
+            .symbolSize(60)
+            .foregroundStyle(Color.financeAccent)
         }
-
-        if first == last {
-            let calendar = Calendar.current
-            let start = calendar.date(byAdding: .day, value: -3, to: first) ?? first
-            let end = calendar.date(byAdding: .day, value: 3, to: first) ?? first
-            return start...end
-        }
-
-        return first...last
-    }
-
-    private static func chartYDomain(for points: [PatrimonySeriesPoint]) -> ClosedRange<Double> {
-        guard let first = points.first else { return 0...1 }
-
-        var minValue = (first.total as NSDecimalNumber).doubleValue
-        var maxValue = minValue
-        for point in points.dropFirst() {
-            let value = (point.total as NSDecimalNumber).doubleValue
-            minValue = min(minValue, value)
-            maxValue = max(maxValue, value)
-        }
-
-        let span = maxValue - minValue
-        let minPadding = max(abs(maxValue) * 0.05, 1)
-        let padding = max(span * 0.12, minPadding)
-        let lower = minValue - padding
-        let upper = maxValue + padding
-
-        if lower == upper {
-            return (lower - 1)...(upper + 1)
-        }
-        return lower...upper
-    }
-
-    private func highlightedPoint(in points: [PatrimonySeriesPoint]) -> PatrimonySeriesPoint? {
-        guard let selectedDate else { return points.last }
-        return nearestPoint(to: selectedDate, in: points) ?? points.last
-    }
-
-    private func nearestPoint(to date: Date, in points: [PatrimonySeriesPoint]) -> PatrimonySeriesPoint? {
-        guard !points.isEmpty else { return nil }
-
-        var low = 0
-        var high = points.count
-        while low < high {
-            let middle = (low + high) / 2
-            if points[middle].date < date {
-                low = middle + 1
-            } else {
-                high = middle
+        .frame(height: 220)
+        .chartXScale(domain: xDomain)
+        .chartYScale(domain: yDomain)
+        .chartXAxis {
+            AxisMarks(values: labelledMonths) { _ in
+                AxisGridLine()
+                AxisValueLabel(
+                    format: .dateTime.month(.abbreviated).locale(StatsChart.spanish),
+                    collisionResolution: .greedy
+                )
             }
         }
-
-        if low == 0 { return points[0] }
-        if low == points.count { return points[points.count - 1] }
-
-        let previous = points[low - 1]
-        let next = points[low]
-        let previousDistance = date.timeIntervalSince(previous.date)
-        let nextDistance = next.date.timeIntervalSince(date)
-        return previousDistance <= nextDistance ? previous : next
-    }
-
-    private func updateSelection(at location: CGPoint, proxy: ChartProxy, geometry: GeometryProxy) {
-        guard let plotFrameAnchor = proxy.plotFrame else {
-            setSelectedDate(nil)
-            return
-        }
-        let plotFrame = geometry[plotFrameAnchor]
-        let relativeX = location.x - plotFrame.origin.x
-        guard relativeX >= 0, relativeX <= plotFrame.size.width else {
-            setSelectedDate(nil)
-            return
-        }
-        guard let date: Date = proxy.value(atX: relativeX),
-              let nearestPoint = nearestPoint(to: date, in: points) else {
-            setSelectedDate(nil)
-            return
-        }
-        setSelectedDate(nearestPoint.date)
-    }
-
-    private func setSelectedDate(_ date: Date?) {
-        guard selectedDate != date else { return }
-        selectedDate = date
-    }
-
-    private func formatAxisCurrency(_ value: Double) -> String {
-        let absValue = abs(value)
-        if absValue >= 1_000_000 {
-            return "\(formatCompact(value / 1_000_000))M"
-        }
-        if absValue >= 1_000 {
-            return "\(formatCompact(value / 1_000))k"
-        }
-        return Decimal(value).asCurrency(code: currencyCode)
-    }
-
-    private func formatCompact(_ value: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "es_ES")
-        formatter.maximumFractionDigits = 1
-        formatter.minimumFractionDigits = 0
-        formatter.groupingSeparator = "."
-        formatter.decimalSeparator = ","
-        return formatter.string(from: NSNumber(value: value)) ?? "0"
-    }
-
-    private func formatSignedCurrency(_ value: Decimal) -> String {
-        value > 0 ? "+\(value.asCurrency(code: currencyCode))" : value.asCurrency(code: currencyCode)
-    }
-
-    private func decimalAsDouble(_ value: Decimal) -> Double {
-        (value as NSDecimalNumber).doubleValue
+        .statsAmountAxis(currencyCode: currencyCode)
+        .statsScrubbing(dates: points.map(\.date), selection: $selectedDate)
     }
 }
 
-private struct InvestmentChartCardView: View {
+private struct InvestmentChartContentView: View {
     let series: [InvestmentSeriesPoint]
     let currencyCode: String
     let selectionResetID: String
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedDate: Date?
 
-    private let investedAreaColor = Color(red: 0.58, green: 0.86, blue: 0.89)
-    private let marketLineColor = Color(red: 0.96, green: 0.26, blue: 0.50)
+    private let investedColor = Color.secondary
+    private let marketColor = Color.financeAccent
     private let xDomain: ClosedRange<Date>
     private let yDomain: ClosedRange<Double>
     private let renderSeries: [InvestmentSeriesPoint]
@@ -1579,165 +1143,98 @@ private struct InvestmentChartCardView: View {
         self.series = series
         self.currencyCode = currencyCode
         self.selectionResetID = selectionResetID
-        self.xDomain = Self.chartXDomain(for: series)
-        self.yDomain = Self.chartYDomain(for: series)
+        self.xDomain = StatsChart.xDomain(for: series.map(\.date))
+        self.yDomain = StatsChart.yDomain(
+            for: series.flatMap { [$0.invested.chartValue, $0.market.chartValue] }
+        )
         self.renderSeries = Self.visualSeries(for: series)
     }
 
     var body: some View {
-        let highlightedPointForBody = highlightedPoint(in: series)
-        let areaBaseline = yDomain.lowerBound
+        Group {
+            if let highlighted = series.first(where: { $0.date == selectedDate }) ?? series.last {
+                chart(highlighting: highlighted)
 
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Evolución de inversión", systemImage: "chart.xyaxis.line")
-                .font(.headline)
+                Text(highlighted.date.asSpanishShortDate())
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                valueRow("Valor", color: marketColor, amount: highlighted.market)
+                valueRow("Aportado", color: investedColor, amount: highlighted.invested)
 
-            Chart {
-                ForEach(renderSeries) { point in
-                    AreaMark(
-                        x: .value("Fecha", point.date),
-                        yStart: .value("Base", areaBaseline),
-                        yEnd: .value("Aportación neta", Self.decimalAsDouble(point.invested))
-                    )
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [investedAreaColor.opacity(0.42), investedAreaColor.opacity(0.14)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-
-                    LineMark(
-                        x: .value("Fecha", point.date),
-                        y: .value("Valor de mercado", Self.decimalAsDouble(point.market))
-                    )
-                    .foregroundStyle(marketLineColor)
-                    .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5))
-                }
-
-                if let highlightedPointForBody {
-                    RuleMark(x: .value("Selección", highlightedPointForBody.date))
-                        .foregroundStyle(.secondary.opacity(0.35))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-
-                    PointMark(
-                        x: .value("Fecha", highlightedPointForBody.date),
-                        y: .value("Valor de mercado", Self.decimalAsDouble(highlightedPointForBody.market))
-                    )
-                    .symbolSize(70)
-                    .foregroundStyle(marketLineColor)
-                }
-            }
-            .frame(height: 250)
-            .chartXScale(domain: xDomain)
-            .chartYScale(domain: yDomain)
-            .chartPlotStyle { plot in
-                plot
-                    .clipped()
-            }
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
-                        .foregroundStyle(.secondary.opacity(0.25))
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                    AxisGridLine()
-                        .foregroundStyle(.secondary.opacity(0.2))
-                    AxisValueLabel {
-                        if let doubleValue = value.as(Double.self) {
-                            Text(formatAxisCurrency(doubleValue))
-                                .font(.caption2)
-                        }
-                    }
-                }
-            }
-            .chartOverlay { proxy in
-                GeometryReader { geometry in
-                    Rectangle()
-                        .fill(.clear)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { value in
-                                    updateSelection(
-                                        at: value.location,
-                                        proxy: proxy,
-                                        geometry: geometry,
-                                        series: series
-                                    )
-                                }
-                                .onEnded { _ in
-                                    setSelectedDate(nil)
-                                }
-                        )
-                }
-            }
-
-            if series.count <= 1, let onlyPoint = series.first {
-                Label(
-                    "Solo hay un registro (\(onlyPoint.date.asSpanishShortDate())). Añade más días para ver la tendencia.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            if let highlightedPointForBody {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Datos a \(highlightedPointForBody.date.asSpanishShortDate())")
+                if series.count == 1 {
+                    Text("Solo hay un registro. Con más días verás la tendencia.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-
-                    HStack {
-                        selectionRow(
-                            color: marketLineColor,
-                            title: "Valor de mercado",
-                            value: highlightedPointForBody.market.asCurrency(code: currencyCode)
-                        )
-                        Spacer()
-                    }
-
-                    HStack {
-                        selectionRow(
-                            color: investedAreaColor,
-                            title: "Aportación neta",
-                            value: highlightedPointForBody.invested.asCurrency(code: currencyCode)
-                        )
-                        Spacer()
-                    }
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.82))
-                .clipShape(RoundedRectangle(cornerRadius: 14))
             }
         }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
         .onChange(of: selectionResetID) { _, _ in
-            setSelectedDate(nil)
+            selectedDate = nil
         }
     }
 
-    private static func chartXDomain(for series: [InvestmentSeriesPoint]) -> ClosedRange<Date> {
-        guard let first = series.first?.date,
-              let last = series.last?.date else {
-            let now = Date()
-            return now...now
-        }
+    private func chart(highlighting highlighted: InvestmentSeriesPoint) -> some View {
+        Chart {
+            ForEach(renderSeries) { point in
+                LineMark(
+                    x: .value("Fecha", point.date),
+                    y: .value("Aportado", point.invested.chartValue),
+                    series: .value("Serie", "Aportado")
+                )
+                .foregroundStyle(investedColor)
+                .interpolationMethod(.stepEnd)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
 
-        if first == last {
-            let calendar = Calendar.current
-            let start = calendar.date(byAdding: .day, value: -3, to: first) ?? first
-            let end = calendar.date(byAdding: .day, value: 3, to: first) ?? first
-            return start...end
-        }
+                LineMark(
+                    x: .value("Fecha", point.date),
+                    y: .value("Valor", point.market.chartValue),
+                    series: .value("Serie", "Valor")
+                )
+                .foregroundStyle(marketColor)
+                .interpolationMethod(.monotone)
+                .lineStyle(StrokeStyle(lineWidth: 2.4))
+            }
 
-        return first...last
+            if selectedDate != nil {
+                RuleMark(x: .value("Selección", highlighted.date))
+                    .foregroundStyle(.secondary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+
+            PointMark(
+                x: .value("Fecha", highlighted.date),
+                y: .value("Valor", highlighted.market.chartValue)
+            )
+            .symbolSize(60)
+            .foregroundStyle(marketColor)
+        }
+        .frame(height: 220)
+        .chartXScale(domain: xDomain)
+        .chartYScale(domain: yDomain)
+        .chartXAxis {
+            AxisMarks(values: StatsChart.spacedDays(in: xDomain)) { _ in
+                AxisGridLine()
+                AxisValueLabel(format: dateFormat, collisionResolution: .greedy)
+            }
+        }
+        .statsAmountAxis(currencyCode: currencyCode)
+        .statsScrubbing(dates: series.map(\.date), selection: $selectedDate)
+    }
+
+    private var dateFormat: Date.FormatStyle {
+        let isLongerThanAYear = xDomain.upperBound.timeIntervalSince(xDomain.lowerBound) > 366 * 86_400
+        let format = Date.FormatStyle.dateTime.month(.abbreviated).locale(StatsChart.spanish)
+        return isLongerThanAYear ? format.year(.twoDigits) : format.day()
+    }
+
+    private func valueRow(_ title: String, color: Color, amount: Decimal) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(color)
+                .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+            FinanceValueRow(title, value: amount.asCurrency(code: currencyCode))
+        }
     }
 
     private static func visualSeries(for series: [InvestmentSeriesPoint]) -> [InvestmentSeriesPoint] {
@@ -1757,379 +1254,234 @@ private struct InvestmentChartCardView: View {
             let indices = start..<end
             selectedIndices.insert(start)
             selectedIndices.insert(end - 1)
-            selectedIndices.insert(indices.min { Self.decimalAsDouble(series[$0].invested) < Self.decimalAsDouble(series[$1].invested) } ?? start)
-            selectedIndices.insert(indices.max { Self.decimalAsDouble(series[$0].invested) < Self.decimalAsDouble(series[$1].invested) } ?? start)
-            selectedIndices.insert(indices.min { Self.decimalAsDouble(series[$0].market) < Self.decimalAsDouble(series[$1].market) } ?? start)
-            selectedIndices.insert(indices.max { Self.decimalAsDouble(series[$0].market) < Self.decimalAsDouble(series[$1].market) } ?? start)
+            selectedIndices.insert(indices.min { series[$0].invested.chartValue < series[$1].invested.chartValue } ?? start)
+            selectedIndices.insert(indices.max { series[$0].invested.chartValue < series[$1].invested.chartValue } ?? start)
+            selectedIndices.insert(indices.min { series[$0].market.chartValue < series[$1].market.chartValue } ?? start)
+            selectedIndices.insert(indices.max { series[$0].market.chartValue < series[$1].market.chartValue } ?? start)
         }
 
         return selectedIndices.sorted().map { series[$0] }
     }
+}
 
-    private static func chartYDomain(for series: [InvestmentSeriesPoint]) -> ClosedRange<Double> {
-        let values = series.flatMap { [Self.decimalAsDouble($0.invested), Self.decimalAsDouble($0.market)] }
-        guard let minValue = values.min(), let maxValue = values.max() else {
-            return 0...1
+private extension StatsChart {
+    static func xDomain(for dates: [Date]) -> ClosedRange<Date> {
+        guard let first = dates.first, let last = dates.last else {
+            let now = Date()
+            return now...now
         }
+        guard first == last else { return first...last }
 
-        let span = maxValue - minValue
-        let minPadding = max(abs(maxValue) * 0.05, 1)
-        let padding = max(span * 0.12, minPadding)
-        let lower = max(0, minValue - padding)
-        let upper = maxValue + padding
+        let calendar = Calendar.current
+        let start = calendar.date(byAdding: .day, value: -3, to: first) ?? first
+        let end = calendar.date(byAdding: .day, value: 3, to: first) ?? first
+        return start...end
+    }
 
-        if lower == upper {
-            return max(0, lower - 1)...(upper + 1)
+    /// Hasta cuatro días distintos repartidos por el eje, para no repetir etiquetas.
+    static func spacedDays(in domain: ClosedRange<Date>) -> [Date] {
+        let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
+        let days = (0..<4).map { index in
+            Calendar.current.startOfDay(for: domain.lowerBound.addingTimeInterval(span * Double(index) / 4))
         }
-
-        return lower...upper
+        return Set(days).sorted()
     }
 
-    private static func decimalAsDouble(_ value: Decimal) -> Double {
-        (value as NSDecimalNumber).doubleValue
-    }
-
-    private func highlightedPoint(in series: [InvestmentSeriesPoint]) -> InvestmentSeriesPoint? {
-        guard let selectedDate else { return series.last }
-        return nearestPoint(to: selectedDate, in: series) ?? series.last
-    }
-
-    private func nearestPoint(to date: Date, in series: [InvestmentSeriesPoint]) -> InvestmentSeriesPoint? {
-        guard !series.isEmpty else { return nil }
+    static func nearestDate(to date: Date, in dates: [Date]) -> Date? {
+        guard !dates.isEmpty else { return nil }
 
         var low = 0
-        var high = series.count
-
+        var high = dates.count
         while low < high {
             let middle = (low + high) / 2
-            if series[middle].date < date {
+            if dates[middle] < date {
                 low = middle + 1
             } else {
                 high = middle
             }
         }
 
-        if low == 0 {
-            return series[0]
-        }
+        if low == 0 { return dates[0] }
+        if low == dates.count { return dates[dates.count - 1] }
 
-        if low == series.count {
-            return series[series.count - 1]
-        }
+        let previous = dates[low - 1]
+        let next = dates[low]
+        return date.timeIntervalSince(previous) <= next.timeIntervalSince(date) ? previous : next
+    }
+}
 
-        let previous = series[low - 1]
-        let next = series[low]
-        let previousDistance = date.timeIntervalSince(previous.date)
-        let nextDistance = next.date.timeIntervalSince(date)
-        return previousDistance <= nextDistance ? previous : next
+private extension View {
+    func statsAmountAxis(currencyCode: String) -> some View {
+        chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let amount = value.as(Double.self) {
+                        Text(StatsChart.axisAmount(amount, currencyCode: currencyCode))
+                    }
+                }
+            }
+        }
     }
 
-    private func updateSelection(
-        at location: CGPoint,
-        proxy: ChartProxy,
-        geometry: GeometryProxy,
-        series: [InvestmentSeriesPoint]
-    ) {
-        guard let plotFrameAnchor = proxy.plotFrame else {
-            setSelectedDate(nil)
-            return
+    /// Arrastrar el dedo por el gráfico selecciona la fecha más cercana.
+    func statsScrubbing(dates: [Date], selection: Binding<Date?>) -> some View {
+        chartOverlay { proxy in
+            GeometryReader { geometry in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let date = scrubbedDate(at: value.location, dates: dates, proxy: proxy, geometry: geometry)
+                                if selection.wrappedValue != date { selection.wrappedValue = date }
+                            }
+                            .onEnded { _ in selection.wrappedValue = nil }
+                    )
+            }
         }
+    }
+
+    private func scrubbedDate(at location: CGPoint, dates: [Date], proxy: ChartProxy, geometry: GeometryProxy) -> Date? {
+        guard let plotFrameAnchor = proxy.plotFrame else { return nil }
         let plotFrame = geometry[plotFrameAnchor]
-
         let relativeX = location.x - plotFrame.origin.x
-
-        guard relativeX >= 0, relativeX <= plotFrame.size.width else {
-            setSelectedDate(nil)
-            return
-        }
-
-        guard let date: Date = proxy.value(atX: relativeX),
-              let nearestPoint = nearestPoint(to: date, in: series) else {
-            setSelectedDate(nil)
-            return
-        }
-
-        setSelectedDate(nearestPoint.date)
-    }
-
-    private func setSelectedDate(_ date: Date?) {
-        guard selectedDate != date else { return }
-        selectedDate = date
-    }
-
-    private func selectionRow(color: Color, title: String, value: String) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 10, height: 10)
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption)
-                .fontWeight(.semibold)
-                .foregroundStyle(.primary)
-        }
-    }
-
-    private func formatAxisCurrency(_ value: Double) -> String {
-        let absValue = abs(value)
-
-        if absValue >= 1_000_000 {
-            return "\(formatCompact(value / 1_000_000))M"
-        }
-
-        if absValue >= 1_000 {
-            return "\(formatCompact(value / 1_000))k"
-        }
-
-        return Decimal(value).asCurrency(code: currencyCode)
-    }
-
-    private func formatCompact(_ value: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "es_ES")
-        formatter.maximumFractionDigits = 1
-        formatter.minimumFractionDigits = 0
-        formatter.groupingSeparator = "."
-        formatter.decimalSeparator = ","
-        return formatter.string(from: NSNumber(value: value)) ?? "0"
-    }
-
-}
-
-private enum CustomPeriodMode: String, CaseIterable, Identifiable {
-    case month
-    case year
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .month: return "Mes concreto"
-        case .year: return "Año concreto"
-        }
+        guard relativeX >= 0, relativeX <= plotFrame.size.width,
+              let date: Date = proxy.value(atX: relativeX) else { return nil }
+        return StatsChart.nearestDate(to: date, in: dates)
     }
 }
 
-private struct CustomPeriodSheet: View {
+private struct PeriodPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
+    @Binding var filter: MovementDateFilter
+    @Binding var month: Int
+    @Binding var year: Int
     let monthOptions: [(Int, String)]
     let availableYears: [Int]
-    @Binding var mode: CustomPeriodMode
-    @Binding var selectedMonth: Int
-    @Binding var selectedYear: Int
-    var onApply: () -> Void
+
+    private let quickFilters: [MovementDateFilter] = [
+        .currentMonth, .previousMonth, .last3Months, .currentYear, .previousYear, .all
+    ]
+
+    private var customValue: String? {
+        switch filter {
+        case .specificMonth:
+            let name = monthOptions.first { $0.0 == month }?.1 ?? "Mes"
+            return "\(name) de \(year)"
+        case .specificYear:
+            return String(year)
+        default:
+            return nil
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Tipo", selection: $mode) {
-                        ForEach(CustomPeriodMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
+                    ForEach(quickFilters) { option in
+                        Button {
+                            filter = option
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(option.displayName)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                if filter == option {
+                                    Image(systemName: "checkmark")
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(Color.financeAccent)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(filter == option ? .isSelected : [])
                     }
-                    .pickerStyle(.segmented)
-                } header: {
-                    FinanceGlassSectionHeader(title: "Tipo", systemImage: "calendar.badge.clock")
                 }
                 .financeGlassFormSection()
 
-                if mode == .month {
-                    Section {
-                        Picker("Mes", selection: $selectedMonth) {
-                            ForEach(monthOptions, id: \.0) { month, name in
-                                Text(name).tag(month)
-                            }
-                        }
-                    } header: {
-                        FinanceGlassSectionHeader(title: "Mes", systemImage: "calendar")
-                    }
-                    .financeGlassFormSection()
-                }
-
                 Section {
-                    Picker("Año", selection: $selectedYear) {
-                        ForEach(availableYears, id: \.self) { year in
-                            Text(verbatim: String(year)).tag(year)
+                    NavigationLink {
+                        CustomPeriodForm(
+                            isYear: filter == .specificYear,
+                            month: month,
+                            year: year,
+                            monthOptions: monthOptions,
+                            availableYears: availableYears
+                        ) { isYear, newMonth, newYear in
+                            month = newMonth
+                            year = newYear
+                            filter = isYear ? .specificYear : .specificMonth
+                            dismiss()
                         }
+                    } label: {
+                        LabeledContent("Otro mes o año", value: customValue ?? "")
                     }
-                } header: {
-                    FinanceGlassSectionHeader(title: "Año", systemImage: "calendar.circle")
                 }
                 .financeGlassFormSection()
             }
-            .financeGlassListContainer()
-            .navigationTitle("Periodo personalizado")
+            .financeFormContainer()
+            .navigationTitle("Periodo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") {
-                        dismiss()
-                    }
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Aplicar") {
-                        onApply()
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
+                    FinanceCancelButton { dismiss() }
                 }
             }
         }
     }
 }
 
-private struct ComparisonMetricCard: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    let title: String
-    let currentValue: String
-    let previousValue: String
-    let variation: ComparisonVariation
+private struct CustomPeriodForm: View {
+    @State var isYear: Bool
+    @State var month: Int
+    @State var year: Int
+    let monthOptions: [(Int, String)]
+    let availableYears: [Int]
+    let onApply: (_ isYear: Bool, _ month: Int, _ year: Int) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(colorScheme == .dark ? .white.opacity(0.7) : .secondary)
+        Form {
+            Section {
+                Picker("Tipo", selection: $isYear) {
+                    Text("Mes").tag(false)
+                    Text("Año completo").tag(true)
+                }
+                .pickerStyle(.segmented)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Actual: \(currentValue)")
-                    .font(.caption2)
-                    .foregroundStyle(.primary)
-                Text("Anterior: \(previousValue)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                if !isYear {
+                    Picker("Mes", selection: $month) {
+                        ForEach(monthOptions, id: \.0) { month, name in
+                            Text(name).tag(month)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                }
+
+                Picker("Año", selection: $year) {
+                    ForEach(availableYears, id: \.self) { year in
+                        Text(verbatim: String(year)).tag(year)
+                    }
+                }
+                .pickerStyle(.navigationLink)
             }
-
-            HStack(spacing: 6) {
-                variationTrendView
-                if let variationValue = variation.value {
-                    Text(variationValue)
-                        .fontWeight(.semibold)
+            .financeGlassFormSection()
+        }
+        .financeFormContainer()
+        .navigationTitle("Otro mes o año")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                FinanceConfirmButton("Aplicar periodo") {
+                    onApply(isYear, month, year)
                 }
             }
-            .font(.caption)
-            .foregroundStyle(variation.color)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(cardBackgroundColor)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(cardBorderColor, lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private var variationTrendView: some View {
-        switch variation.trend {
-        case .up:
-            Image(systemName: "arrowtriangle.up.fill")
-        case .down:
-            Image(systemName: "arrowtriangle.down.fill")
-        case .neutral:
-            Text("=")
-                .fontWeight(.bold)
-        case .unknown:
-            Image(systemName: "questionmark.circle")
-        }
-    }
-
-    private var cardAccentColor: Color {
-        switch variation.trend {
-        case .up, .down:
-            return variation.color
-        case .neutral, .unknown:
-            return .gray
-        }
-    }
-
-    private var cardBackgroundColor: Color {
-        switch variation.trend {
-        case .up, .down:
-            return cardAccentColor.opacity(colorScheme == .dark ? 0.16 : 0.12)
-        case .neutral, .unknown:
-            return colorScheme == .dark ? Color.white.opacity(0.08) : Color.gray.opacity(0.10)
-        }
-    }
-
-    private var cardBorderColor: Color {
-        switch variation.trend {
-        case .up, .down:
-            return cardAccentColor.opacity(colorScheme == .dark ? 0.55 : 0.42)
-        case .neutral, .unknown:
-            return colorScheme == .dark ? Color.white.opacity(0.10) : Color.gray.opacity(0.25)
-        }
-    }
-}
-
-private struct StatTile: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    let title: String
-    let value: String
-    let tint: Color
-    let secondarySubtitle: String?
-    let subtitle: String?
-
-    init(
-        title: String,
-        value: String,
-        tint: Color,
-        secondarySubtitle: String? = nil,
-        subtitle: String? = nil
-    ) {
-        self.title = title
-        self.value = value
-        self.tint = tint
-        self.secondarySubtitle = secondarySubtitle
-        self.subtitle = subtitle
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(colorScheme == .dark ? .white.opacity(0.7) : .secondary)
-
-            Text(value)
-                .font(.subheadline)
-                .fontWeight(.semibold)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .foregroundStyle(tint)
-
-            if let secondarySubtitle {
-                Text(secondarySubtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-            }
-
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(tint.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(tint.opacity(colorScheme == .dark ? 0.45 : 0.30), lineWidth: 1)
-        )
-        .accessibilityElement(children: .combine)
     }
 }

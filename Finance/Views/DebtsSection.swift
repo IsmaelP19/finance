@@ -22,43 +22,24 @@ struct DebtsSection: View {
     @State private var deleteErrorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Deudas", systemImage: "chart.line.downtrend.xyaxis")
-                        .font(.caption.weight(.bold))
-                        .textCase(.uppercase)
-                        .tracking(0.7)
-                        .foregroundStyle(.primary.opacity(0.78))
-
-                    Text("Lo que te queda por pagar de tus préstamos")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    showingAddDebt = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.financeAccent)
-                        .frame(width: 36, height: 36)
-                        .background(Color.primary.opacity(0.06), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Añadir deuda")
-            }
-
+        FinanceBlock("Deudas") {
             if debts.isEmpty {
-                emptyState
+                FinanceNoticeRow(
+                    text: "Añade un préstamo",
+                    detail: "Verás cuánto te queda, los intereses y cuándo terminas.",
+                    systemImage: "plus.circle"
+                ) {
+                    showingAddDebt = true
+                }
             } else {
                 ForEach(debts) { debt in
+                    if debt.id != debts.first?.id {
+                        Divider()
+                    }
                     Button {
                         selectedDebt = debt
                     } label: {
-                        DebtCard(
+                        DebtRow(
                             name: debt.name,
                             summary: DebtService.summary(of: debt, rules: rules, movements: movements),
                             currencyCode: currencyCode,
@@ -69,13 +50,15 @@ struct DebtsSection: View {
                     .accessibilityHint("Abre el detalle de la deuda")
                 }
             }
+        } accessory: {
+            Button("Añadir deuda", systemImage: "plus") {
+                showingAddDebt = true
+            }
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .frame(width: 44, height: 28)
+            .contentShape(Rectangle())
         }
-        .padding(FinanceGlassTokens.Spacing.medium)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
         .sheet(isPresented: $showingAddDebt) {
             DebtFormView()
         }
@@ -99,40 +82,6 @@ struct DebtsSection: View {
         }
     }
 
-    private var emptyState: some View {
-        Button {
-            showingAddDebt = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "plus.circle.dashed")
-                    .font(.title2)
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Añade un préstamo")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text("Consulta cuánto debes, cuántos intereses te quedan y cuándo terminas.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
     private func deletePendingDebt() {
         guard let debt = debtPendingDeletion else { return }
         debtPendingDeletion = nil
@@ -144,50 +93,47 @@ struct DebtsSection: View {
     }
 }
 
-private struct DebtCard: View {
+private struct DebtRow: View {
     let name: String
     let summary: DebtCalculator.Summary
     let currencyCode: String
     let hideBalances: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(name)
-                    .font(.subheadline.weight(.semibold))
+                    .fontWeight(.medium)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 8)
+                if summary.isPaidOff {
+                    Label("Pagada", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                } else {
+                    Text(summary.remainingPrincipal.masked(hideBalances, code: currencyCode))
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
                 Image(systemName: "chevron.right")
-                    .font(.caption2)
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
 
-            if summary.isPaidOff {
-                Label("Deuda pagada", systemImage: "checkmark.seal.fill")
-                    .font(.headline)
-                    .foregroundStyle(.green)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Pendiente")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text(summary.remainingPrincipal.masked(hideBalances, code: currencyCode))
-                        .font(.system(size: 28, weight: .medium, design: .rounded))
-                        .tracking(-0.6)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                }
-
+            if !summary.isPaidOff {
                 DebtProgressBar(progress: summary.progress)
 
                 HStack(alignment: .firstTextBaseline) {
                     Text("\(summary.progress.debtPercentText) pagado")
                     Spacer(minLength: 8)
                     if let next = summary.nextInstallment {
-                        Text("\(next.amount.masked(hideBalances, code: currencyCode)) · \(next.date.asSpanishShortDate())")
+                        Text("Próxima: \(next.amount.masked(hideBalances, code: currencyCode)) el \(next.date.asSpanishShortDate())")
                     }
                 }
-                .font(.caption.weight(.medium))
+                .font(.caption)
                 .foregroundStyle(.secondary)
 
                 if summary.overdueCount > 0 {
@@ -195,12 +141,6 @@ private struct DebtCard: View {
                 }
             }
         }
-        .padding(16)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-        )
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -218,7 +158,7 @@ struct DebtProgressBar: View {
                     .frame(width: proxy.size.width * min(max(progress, 0), 1))
             }
         }
-        .frame(height: 10)
+        .frame(height: 6)
         .accessibilityHidden(true)
     }
 }

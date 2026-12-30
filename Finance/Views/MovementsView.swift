@@ -8,12 +8,6 @@
 import SwiftUI
 import SwiftData
 
-private struct AccountFilterBankGroup: Identifiable {
-    let id: String
-    let bankName: String
-    let accounts: [BankAccount]
-}
-
 private enum MovementListTypeFilter: String, CaseIterable, Identifiable {
     case all
     case expense
@@ -21,15 +15,6 @@ private enum MovementListTypeFilter: String, CaseIterable, Identifiable {
     case transfer
 
     var id: String { rawValue }
-
-    var color: Color {
-        switch self {
-        case .all: return .gray
-        case .expense: return .red
-        case .income: return .green
-        case .transfer: return .blue
-        }
-    }
 
     var title: String {
         switch self {
@@ -70,17 +55,17 @@ private enum MovementListDateFilter: String, CaseIterable, Identifiable {
         case .all:
             return "Todo"
         case .currentMonth:
-            return "Mes actual"
+            return "Este mes"
         case .previousMonth:
-            return "Último mes"
+            return "Mes anterior"
         case .last3Months:
             return "Últimos 3 meses"
         case .currentYear:
-            return "Año actual"
+            return "Este año"
         case .previousYear:
-            return "Último año"
+            return "Año anterior"
         case .customMonth:
-            return "Personalizado"
+            return "Un mes concreto"
         }
     }
 }
@@ -104,17 +89,17 @@ private struct MovementSummaryCollectionRevision: Equatable {
     let latestUpdatedAt: Date?
 }
 
-private struct MovementRowData: Identifiable {
-    let movement: Movement
-    let recoveredReimbursementAmount: Decimal
-    let isLocked: Bool
-
-    var id: UUID { movement.id }
-}
-
 private struct MovementDayGroup: Identifiable {
     let id: Date
-    var rows: [MovementRowData]
+    var movements: [Movement]
+
+    /// Neto del día con el mismo criterio que el total del periodo. Solo aporta si suma varios importes.
+    var total: Decimal? {
+        let amounts = movements
+            .map { $0.statsIncomeAmount - $0.statsExpenseAmount }
+            .filter { $0 != 0 }
+        return amounts.count > 1 ? amounts.reduce(0, +) : nil
+    }
 }
 
 private struct MovementEditingSelection: Identifiable {
@@ -182,24 +167,6 @@ private enum MovementSyncAction {
     case reloadAll
 }
 
-private struct MovementListScrollOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
-private final class MovementScrollTracker {
-    var lastOffset: CGFloat = 0
-    var hasInitialized = false
-
-    func reset(to offset: CGFloat = 0) {
-        lastOffset = offset
-        hasInitialized = false
-    }
-}
-
 private struct ReceiptScanPresentation: Identifiable {
     let id = UUID()
     let draft: ReceiptScanDraft
@@ -210,12 +177,15 @@ struct MovementsView: View {
     private static let movementPageSize = 20
     private static let movementFetchBatchSize = 120
     private static let movementSummaryBatchSize = 60
-    private static let movementDayFormatter: DateFormatter = {
+    private static let dayFormatter = spanishFormatter("EEEE d 'de' MMMM")
+    private static let dayWithYearFormatter = spanishFormatter("EEEE d 'de' MMMM 'de' yyyy")
+
+    private static func spanishFormatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "es_ES")
-        formatter.dateFormat = "EEEE, d MMM"
+        formatter.dateFormat = format
         return formatter
-    }()
+    }
 
     @Binding var categoryNavigationRequest: CategoryMovementNavigationRequest?
     let isActiveTab: Bool
@@ -223,8 +193,8 @@ struct MovementsView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
-    @Query(sort: \BankAccount.name) private var accounts: [BankAccount]
-    @Query(sort: \MovementCategory.name) private var categories: [MovementCategory]
+    @Query(sort: [SortDescriptor(\BankAccount.name)]) private var accounts: [BankAccount]
+    @Query(sort: [SortDescriptor(\MovementCategory.name)]) private var categories: [MovementCategory]
     @Query(sort: \RecurringMovement.updatedAt, order: .reverse) private var recurringMovements: [RecurringMovement]
     @Query(filter: #Predicate<Movement> { $0.typeRaw == "income" && $0.reimbursementForId != nil })
     private var reimbursementIncomes: [Movement]
@@ -244,16 +214,16 @@ struct MovementsView: View {
     @State private var selectedDateFilter: MovementListDateFilter = .currentMonth
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
-    @State private var showingCustomPeriodSheet = false
-    @State private var showingAdvancedFiltersSheet = false
-    @State private var customMonthDraft: Int = Calendar.current.component(.month, from: Date())
-    @State private var customYearDraft: Int = Calendar.current.component(.year, from: Date())
+    @State private var showingPeriodSheet = false
+    @State private var showingAccountFilterSheet = false
+    @State private var showingFiltersSheet = false
     @State private var searchText = ""
     @State private var showingPendingAlert = false
     @State private var pendingAlertMessage = ""
     @State private var pendingRecurringToEditAmount: PendingRecurringMovement?
     @State private var pendingRecurringToManage: PendingRecurringMovement?
     @State private var showingPendingRecurringActions = false
+    @State private var isPendingRecurringExpanded = false
     @State private var loadedMovements: [Movement] = []
     @State private var sourceFetchOffset = 0
     @State private var hasMoreSourceMovements = true
@@ -264,15 +234,14 @@ struct MovementsView: View {
     @State private var recurringConfirmationMovements: [Movement] = []
     @State private var searchReloadTask: Task<Void, Never>?
     @State private var summaryReloadTask: Task<Void, Never>?
-    @State private var isSummaryLoading = false
+    @State private var isSummaryLoading = true
     @State private var availablePeriodYears: [Int] = [Calendar.current.component(.year, from: Date())]
     @State private var reloadToken = UUID()
     @State private var movementDetailDismissContext: MovementDetailDismissContext?
+    @State private var movementToDeleteAfterDetail: Movement?
     @State private var archivedAccountMovementSnapshots: [MovementArchivedAccountSnapshot] = []
     @State private var addMovementBaseline: MovementSheetBaseline?
     @State private var editMovementDismissContext: MovementDetailDismissContext?
-    @State private var scrollTracker = MovementScrollTracker()
-    @State private var isFloatingFiltersVisible = false
     @State private var ignoredNavigationFilterSelection: MovementFilterSelection?
     @State private var ignoreNextSearchChange = false
     @State private var hasAppeared = false
@@ -298,14 +267,7 @@ struct MovementsView: View {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "es_ES")
         let symbols = formatter.monthSymbols ?? []
-        return symbols.enumerated().map { index, symbol in
-            let capitalized = symbol.prefix(1).uppercased() + symbol.dropFirst()
-            return (index + 1, capitalized)
-        }
-    }
-
-    private var quickDateFilterChips: [MovementListDateFilter] {
-        [.all, .currentMonth, .previousMonth, .last3Months, .currentYear, .previousYear]
+        return symbols.enumerated().map { ($0.offset + 1, $0.element.sentenceCased) }
     }
 
     private var activeDateInterval: DateInterval? {
@@ -332,63 +294,16 @@ struct MovementsView: View {
     }
 
     private var activePeriodLabel: String {
-        switch selectedDateFilter {
-        case .all:
-            return "Todo"
-        case .currentMonth:
-            return "Mes actual"
-        case .previousMonth:
-            return "Último mes"
-        case .last3Months:
-            return "Últimos 3 meses"
-        case .currentYear:
-            return "Año actual"
-        case .previousYear:
-            return "Último año"
-        case .customMonth:
-            return "\(monthName(for: selectedMonth)) \(selectedYear)"
-        }
+        guard selectedDateFilter == .customMonth else { return selectedDateFilter.displayName }
+        return "\(monthName(for: selectedMonth)) de \(selectedYear)"
     }
 
-    private var categoryFilterOptions: [(id: MovementCategoryFilter, title: String, iconName: String, iconRaw: String?, color: Color)] {
-        categories.map { category in
-            (MovementCategoryFilter.category(category.id), category.name, category.iconName, category.iconRaw, category.color)
-        }
-    }
-
-    private var accountsSortedByBankThenName: [BankAccount] {
-        activeAccounts.sorted { lhs, rhs in
-            let bankComparison = lhs.bankDisplayName.localizedCaseInsensitiveCompare(rhs.bankDisplayName)
-            if bankComparison != .orderedSame {
-                return bankComparison == .orderedAscending
-            }
-
-            let accountComparison = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-            if accountComparison != .orderedSame {
-                return accountComparison == .orderedAscending
-            }
-
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
+    private var selectedAccountFilter: BankAccount? {
+        activeAccounts.first { $0.id == selectedAccountFilterID }
     }
 
     private var activeAccounts: [BankAccount] {
         accounts.filter(\.isActive)
-    }
-
-    private var groupedAccountsByBank: [AccountFilterBankGroup] {
-        let grouped = Dictionary(grouping: accountsSortedByBankThenName) { account in
-            account.bank?.id.uuidString ?? "no-bank"
-        }
-
-        return grouped
-            .compactMap { key, groupedAccounts in
-                guard let first = groupedAccounts.first else { return nil }
-                return AccountFilterBankGroup(id: key, bankName: first.bankDisplayName, accounts: groupedAccounts)
-            }
-            .sorted { lhs, rhs in
-                lhs.bankName.localizedCaseInsensitiveCompare(rhs.bankName) == .orderedAscending
-            }
     }
 
     private var pendingRecurringMovements: [PendingRecurringMovement] {
@@ -408,63 +323,37 @@ struct MovementsView: View {
         }
     }
 
-    private var shouldShowExpandedPendingRecurringSection: Bool {
-        selectedDateFilter == .currentMonth
-    }
-
-    private var shouldShowPendingRecurringHint: Bool {
-        !shouldShowExpandedPendingRecurringSection && !pendingRecurringMovements.isEmpty
-    }
-
-    private var totalIncome: Decimal {
-        summary.totalIncome
-    }
-
-    private var totalExpense: Decimal {
-        summary.totalExpense
-    }
-
-    private var netBalance: Decimal {
-        totalIncome - totalExpense
-    }
-
     private var movementCount: Int {
         summary.movementCount
     }
 
-    private var visibleFilteredMovements: [Movement] {
-        loadedMovements
-    }
-
-    private var shouldShowFiltersHeader: Bool {
-        !activeAccounts.isEmpty
-    }
-
-    private var recoveredReimbursementAmountsByExpenseID: [UUID: Decimal] {
-        reimbursementIncomes.reduce(into: [:]) { partialResult, reimbursement in
-            guard let expenseID = reimbursement.reimbursementForId else { return }
-            partialResult[expenseID, default: 0] += reimbursement.amount
+    private var periodSummaryText: String {
+        var parts: [String] = []
+        if summary.totalExpense > 0 {
+            parts.append("Gastos \(summary.totalExpense.masked(hideBalances, code: appCurrencyCode))")
         }
-    }
-
-    private var visibleMovementRows: [MovementRowData] {
-        let recoveredAmounts = recoveredReimbursementAmountsByExpenseID
-        return visibleFilteredMovements.map { movement in
-            MovementRowData(
-                movement: movement,
-                recoveredReimbursementAmount: recoveredAmounts[movement.id] ?? 0,
-                isLocked: movementTouchesArchivedAccount(movement)
-            )
+        if summary.totalIncome > 0 {
+            parts.append("Ingresos \(summary.totalIncome.masked(hideBalances, code: appCurrencyCode))")
         }
+        if parts.isEmpty, movementCount > 0 {
+            parts.append(movementCount == 1 ? "1 movimiento" : "\(movementCount) movimientos")
+        }
+        return parts.joined(separator: " · ")
     }
 
-    private var visibleMovementDayGroups: [MovementDayGroup] {
-        visibleMovementRows.reduce(into: []) { groups, row in
-            let day = calendar.startOfDay(for: row.movement.occurredAt)
+    /// Quedan movimientos por cargar: el último día visible puede estar a medias.
+    private var canLoadMoreMovements: Bool {
+        !pendingFilteredMovements.isEmpty
+            || (hasMoreSourceMovements && (isSummaryLoading || loadedMovements.count < movementCount))
+    }
+
+    private var movementDayGroups: [MovementDayGroup] {
+        loadedMovements.reduce(into: []) { groups, movement in
+            let day = calendar.startOfDay(for: movement.occurredAt)
             if groups.last?.id == day {
-                groups[groups.count - 1].rows.append(row)
+                groups[groups.count - 1].movements.append(movement)
             } else {
-                groups.append(MovementDayGroup(id: day, rows: [row]))
+                groups.append(MovementDayGroup(id: day, movements: [movement]))
             }
         }
     }
@@ -481,388 +370,323 @@ struct MovementsView: View {
 
     private var movementsList: some View {
         List {
-                if shouldShowFiltersHeader {
-                    filtersHeader
-                        .padding(.bottom, 2)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 2, trailing: 0))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .background(
-                            GeometryReader { geometry in
-                                Color.clear
-                                    .preference(
-                                        key: MovementListScrollOffsetKey.self,
-                                        value: geometry.frame(in: .named("movementsListScroll")).minY
-                                    )
-                            }
-                        )
-                }
-
-                if !uncategorizedExpenses.isEmpty {
-                    UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count) {
-                        reloadMovements()
-                    }
+            if !activeAccounts.isEmpty {
+                filtersHeader
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                }
-
-                if !activeAccounts.isEmpty {
-                    accountFilterControl
-                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-
-                if shouldShowExpandedPendingRecurringSection && !pendingRecurringMovements.isEmpty {
-                    MovementInlineSectionHeader(
-                        title: "Próximos recurrentes",
-                        count: pendingRecurringMovements.count,
-                        systemImage: "repeat",
-                        tint: .blue
-                    )
-
-                    Section {
-                        ForEach(pendingRecurringMovements) { pending in
-                            pendingRecurringRow(pending)
-                        }
-                    }
-                }
-
-                pendingRecurringHintSection
-
-                if !hasAnyMovements && pendingRecurringMovements.isEmpty {
-                    FinanceEmptyStateContent(
-                        activeAccounts.isEmpty ? "Sin cuentas" : "Sin movimientos",
-                        systemImage: activeAccounts.isEmpty ? "building.columns" : "arrow.left.arrow.right.circle",
-                        description: Text(activeAccounts.isEmpty
-                                          ? "Crea al menos una cuenta en Cuentas para registrar movimientos"
-                                          : "Pulsa + para registrar tu primer gasto, ingreso o transferencia")
-                    )
-                    .financeGlassCenteredEmptyListRow(minHeight: 460)
-                } else if hasAnyMovements && movementCount == 0 {
-                    filteredEmptyState
-                } else {
-                    if shouldShowExpandedPendingRecurringSection && !pendingRecurringMovements.isEmpty {
-                        MovementInlineSectionHeader(
-                            title: "Movimientos",
-                            systemImage: "arrow.left.arrow.right.circle",
-                            tint: .indigo
-                        )
-                    }
-
-                    movementRowsSection
-                }
-
             }
-            .coordinateSpace(name: "movementsListScroll")
-            .onPreferenceChange(MovementListScrollOffsetKey.self) { offset in
-                guard hasAnyMovements else {
-                    scrollTracker.reset(to: offset)
-                    if isFloatingFiltersVisible {
-                        isFloatingFiltersVisible = false
-                    }
-                    return
-                }
 
-                guard scrollTracker.hasInitialized else {
-                    scrollTracker.hasInitialized = true
-                    scrollTracker.lastOffset = offset
-                    return
-                }
-
-                let delta = offset - scrollTracker.lastOffset
-                let isNearTop = offset > -8
-                let isFiltersOffscreen = offset < -26
-                let threshold: CGFloat = 0.8
-
-                if isNearTop {
-                    if isFloatingFiltersVisible {
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            isFloatingFiltersVisible = false
-                        }
-                    }
-                } else if delta > threshold && isFiltersOffscreen {
-                    if !isFloatingFiltersVisible {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                            isFloatingFiltersVisible = true
-                        }
-                    }
-                } else if delta < -threshold {
-                    if isFloatingFiltersVisible {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            isFloatingFiltersVisible = false
-                        }
-                    }
-                }
-
-                // Keep frame-to-frame direction in a reference-type tracker so
-                // offset churn does not invalidate the whole view hierarchy.
-                scrollTracker.lastOffset = offset
-            }
-            .overlay(alignment: .top) {
-                if isFloatingFiltersVisible && shouldShowFiltersHeader {
-                    floatingFiltersHeader
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .financeGlassPageBackground()
-            .navigationTitle("Movimientos")
-            .searchable(text: $searchText, prompt: "Buscar movimientos")
-            .onAppear {
-                hasAppeared = true
-                pruneCategorySelections()
-                clearArchivedAccountFilterIfNeeded()
-                refreshArchivedAccountMovementSnapshots()
-                if skipNextAppearReload {
-                    skipNextAppearReload = false
-                } else if let request = categoryNavigationRequest, isActiveTab {
-                    applyCategoryNavigationRequest(request)
-                } else {
-                    reloadMovements(refreshAvailableYears: true)
-                }
-            }
-            .onDisappear {
-                hasAppeared = false
-                skipNextAppearReload = false
-                searchReloadTask?.cancel()
-                searchReloadTask = nil
-                summaryReloadTask?.cancel()
-                summaryReloadTask = nil
-            }
-            .onChange(of: filterSelection) { oldValue, newValue in
-                if let ignoredNavigationFilterSelection {
-                    self.ignoredNavigationFilterSelection = nil
-                    guard ignoredNavigationFilterSelection != newValue else { return }
-                }
-
-                if oldValue.type != newValue.type, newValue.type == .transfer {
-                    selectedCategoryFilters.removeAll()
-                } else if oldValue.type != newValue.type {
-                    pruneCategorySelections()
-                }
-
-                if oldValue.accountID != newValue.accountID {
-                    clearArchivedAccountFilterIfNeeded()
-                }
-
-                if filterSelection == newValue {
+            if !uncategorizedExpenses.isEmpty {
+                UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count) {
                     reloadMovements()
                 }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .onReceive(NotificationCenter.default.publisher(for: AutomaticMovementSync.didChangeMovements)) { _ in
-                if hasAppeared { reloadMovements(refreshAvailableYears: true) }
+
+            pendingRecurringSection
+
+            if !loadedMovements.isEmpty {
+                movementRowsSection
+            } else if !isSummaryLoading {
+                if hasAnyMovements {
+                    filteredEmptyState
+                } else if pendingRecurringMovements.isEmpty {
+                    noMovementsState
+                }
             }
-            .onChange(of: accounts.map(\.isArchived)) { _, _ in
-                clearArchivedAccountFilterIfNeeded()
-                refreshArchivedAccountMovementSnapshots()
-                reloadMovements()
+        }
+        .financeGlassListContainer()
+        .navigationTitle("Movimientos")
+        // Con título grande y buscador fijo, iOS lo coloca bajo los botones al abrir la pestaña.
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: $searchText,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "Buscar movimientos"
+        )
+        .onAppear {
+            hasAppeared = true
+            pruneCategorySelections()
+            clearArchivedAccountFilterIfNeeded()
+            refreshArchivedAccountMovementSnapshots()
+            if skipNextAppearReload {
+                skipNextAppearReload = false
+            } else if let request = categoryNavigationRequest, isActiveTab {
+                applyCategoryNavigationRequest(request)
+            } else {
+                reloadMovements(refreshAvailableYears: true)
             }
-            .onChange(of: categories.map(\.id)) { _, _ in
+        }
+        .onDisappear {
+            hasAppeared = false
+            skipNextAppearReload = false
+            searchReloadTask?.cancel()
+            searchReloadTask = nil
+            summaryReloadTask?.cancel()
+            summaryReloadTask = nil
+        }
+        .onChange(of: filterSelection) { oldValue, newValue in
+            if let ignoredNavigationFilterSelection {
+                self.ignoredNavigationFilterSelection = nil
+                guard ignoredNavigationFilterSelection != newValue else { return }
+            }
+
+            if oldValue.type != newValue.type, newValue.type == .transfer {
+                selectedCategoryFilters.removeAll()
+            } else if oldValue.type != newValue.type {
                 pruneCategorySelections()
             }
-            .onChange(of: searchText) { _, _ in
-                if ignoreNextSearchChange {
-                    ignoreNextSearchChange = false
-                } else {
-                    scheduleSearchReload()
+
+            if oldValue.accountID != newValue.accountID {
+                clearArchivedAccountFilterIfNeeded()
+            }
+
+            if filterSelection == newValue {
+                reloadMovements()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AutomaticMovementSync.didChangeMovements)) { _ in
+            if hasAppeared { reloadMovements(refreshAvailableYears: true) }
+        }
+        .onChange(of: accounts.map(\.isArchived)) { _, _ in
+            clearArchivedAccountFilterIfNeeded()
+            refreshArchivedAccountMovementSnapshots()
+            reloadMovements()
+        }
+        .onChange(of: categories.map(\.id)) { _, _ in
+            pruneCategorySelections()
+        }
+        .onChange(of: searchText) { _, _ in
+            if ignoreNextSearchChange {
+                ignoreNextSearchChange = false
+            } else {
+                scheduleSearchReload()
+            }
+        }
+        .onChange(of: categoryNavigationRequest) { _, request in
+            guard isActiveTab, hasAppeared, let request else { return }
+            applyCategoryNavigationRequest(request)
+            skipNextAppearReload = true
+        }
+        .onChange(of: isActiveTab) { _, isActive in
+            guard isActive, hasAppeared, let request = categoryNavigationRequest else { return }
+            applyCategoryNavigationRequest(request)
+            skipNextAppearReload = true
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    hideBalances.toggle()
+                } label: {
+                    Image(systemName: hideBalances ? "eye.slash" : "eye")
+                        .financeToolbarIconStyle()
                 }
+                .accessibilityLabel(hideBalances ? "Mostrar saldos" : "Ocultar saldos")
             }
-            .onChange(of: categoryNavigationRequest) { _, request in
-                guard isActiveTab, hasAppeared, let request else { return }
-                applyCategoryNavigationRequest(request)
-                skipNextAppearReload = true
-            }
-            .onChange(of: isActiveTab) { _, isActive in
-                guard isActive, hasAppeared, let request = categoryNavigationRequest else { return }
-                applyCategoryNavigationRequest(request)
-                skipNextAppearReload = true
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
                     Button {
-                        hideBalances.toggle()
+                        presentAddMovement()
                     } label: {
-                        Image(systemName: hideBalances ? "eye.slash" : "eye")
-                            .financeToolbarIconStyle()
+                        Label("Añadir movimiento", systemImage: "plus")
                     }
-                    .accessibilityLabel(hideBalances ? "Mostrar saldos" : "Ocultar saldos")
-                }
 
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            presentAddMovement()
-                        } label: {
-                            Label("Añadir movimiento", systemImage: "plus")
-                        }
-
-                        Button {
-                            pendingReceiptScanDraft = nil
-                            receiptScanPresentation = nil
-                            shouldOpenManualMovementAfterScannerDismiss = false
-                            showingReceiptScanner = true
-                        } label: {
-                            Label("Escanear ticket", systemImage: "doc.viewfinder")
-                        }
-                        .disabled(activeAccounts.isEmpty)
+                    Button {
+                        pendingReceiptScanDraft = nil
+                        receiptScanPresentation = nil
+                        shouldOpenManualMovementAfterScannerDismiss = false
+                        showingReceiptScanner = true
                     } label: {
-                        Image(systemName: "plus")
-                            .financeToolbarIconStyle()
+                        Label("Escanear ticket", systemImage: "doc.viewfinder")
                     }
-                    .accessibilityLabel("Añadir movimiento")
                     .disabled(activeAccounts.isEmpty)
+                } label: {
+                    Image(systemName: "plus")
+                        .financeToolbarIconStyle()
                 }
+                .accessibilityLabel("Añadir movimiento")
+                .disabled(activeAccounts.isEmpty)
             }
-            .sheet(isPresented: $showingAddMovement, onDismiss: {
-                handleAddMovementDismiss()
-            }) {
-                AddMovementView()
+        }
+        .sheet(isPresented: $showingAddMovement, onDismiss: {
+            handleAddMovementDismiss()
+        }) {
+            AddMovementView()
+        }
+        .sheet(isPresented: $showingReceiptScanner, onDismiss: {
+            if let pendingReceiptScanDraft {
+                self.pendingReceiptScanDraft = nil
+                addMovementBaseline = currentMovementSheetBaseline()
+                receiptScanPresentation = ReceiptScanPresentation(draft: pendingReceiptScanDraft)
+                return
             }
-            .sheet(isPresented: $showingReceiptScanner, onDismiss: {
-                if let pendingReceiptScanDraft {
-                    self.pendingReceiptScanDraft = nil
-                    addMovementBaseline = currentMovementSheetBaseline()
-                    receiptScanPresentation = ReceiptScanPresentation(draft: pendingReceiptScanDraft)
-                    return
-                }
 
-                guard shouldOpenManualMovementAfterScannerDismiss else { return }
-                shouldOpenManualMovementAfterScannerDismiss = false
-                presentAddMovement()
-            }) {
-                ReceiptScanFlowView(
-                    recognize: { images in
-                        try await ReceiptOCRService().scan(images: images)
-                    },
-                    onComplete: { draft in
-                        pendingReceiptScanDraft = draft
-                    },
-                    onManualEntry: {
-                        shouldOpenManualMovementAfterScannerDismiss = true
-                    }
-                )
-            }
-            .sheet(item: $receiptScanPresentation, onDismiss: {
-                handleAddMovementDismiss()
-            }) { presentation in
-                AddMovementView(receiptScanDraft: presentation.draft)
-            }
-            .sheet(isPresented: $showingCustomPeriodSheet) {
-                MovementCustomMonthSheet(
-                    monthOptions: monthOptions,
-                    availableYears: availablePeriodYears,
-                    selectedMonth: $customMonthDraft,
-                    selectedYear: $customYearDraft,
-                    onApply: applyCustomPeriod
-                )
-            }
-            .sheet(isPresented: $showingAdvancedFiltersSheet) {
-                MovementAdvancedFiltersSheet(
-                    selectedTypeFilter: $selectedTypeFilter,
-                    selectedCategoryFilters: $selectedCategoryFilters,
-                    categoryOptions: categoryFilterOptions,
-                    onClearCategories: { selectedCategoryFilters.removeAll() }
-                )
-            }
-            .sheet(item: $movementToView, onDismiss: {
-                reloadMovementsIfNeededAfterDetailDismiss()
-            }) { selection in
-                MovementDetailView(
-                    movement: selection.movement,
-                    currencyCode: appCurrencyCode
-                )
-            }
-            .sheet(item: $movementToEdit, onDismiss: {
-                handleEditMovementDismiss()
-            }) { selection in
-                AddMovementView(movementToEdit: selection.movement)
-            }
-            .sheet(item: $pendingRecurringToEditAmount) { pending in
-                RecurringOccurrenceAmountEditor(
-                    concept: pending.rule.concept,
-                    scheduledDate: pending.dueDate,
-                    suggestedAmount: pending.rule.amount,
-                    currencyCode: appCurrencyCode
-                ) { amount, applyToFuture in
-                    try confirmPendingRecurring(
-                        pending,
-                        amount: amount,
-                        applyToFuture: applyToFuture
-                    )
+            guard shouldOpenManualMovementAfterScannerDismiss else { return }
+            shouldOpenManualMovementAfterScannerDismiss = false
+            presentAddMovement()
+        }) {
+            ReceiptScanFlowView(
+                recognize: { images in
+                    try await ReceiptOCRService().scan(images: images)
+                },
+                onComplete: { draft in
+                    pendingReceiptScanDraft = draft
+                },
+                onManualEntry: {
+                    shouldOpenManualMovementAfterScannerDismiss = true
                 }
-            }
-            .confirmationDialog(
-                "Gestionar recurrencia",
-                isPresented: $showingPendingRecurringActions,
-                titleVisibility: .visible,
-                presenting: pendingRecurringToManage
-            ) { pending in
-                Button("Omitir solo esta ocurrencia") {
-                    skipPendingRecurring(pending)
-                }
-                if pending.rule.isActive && pending.rule.endDate == nil {
-                    Button("Pausar recurrencia") {
-                        pausePendingRecurring(pending)
-                    }
-                }
-                Button(pending.rule.automaticToggleTitle) {
-                    toggleAutomaticRegistration(pending)
-                }
-                Button("Finalizar recurrencia", role: .destructive) {
-                    endPendingRecurring(pending)
-                }
-                Button("Cancelar", role: .cancel) {}
-            } message: { pending in
-                Text("\(pending.rule.concept) · \(pending.dueDate.asSpanishShortDate())")
-            }
-            .alert("Acción no disponible", isPresented: $showingPendingAlert) {
-                Button("Aceptar", role: .cancel) {}
-            } message: {
-                Text(pendingAlertMessage)
-            }
-    }
-
-    @ViewBuilder
-    private var pendingRecurringHintSection: some View {
-        if shouldShowPendingRecurringHint {
-            MovementInlineSectionHeader(
-                title: "Próximos recurrentes",
-                systemImage: "repeat",
-                tint: .blue
             )
-
-            Section {
-                PendingRecurringPeriodHintRow(
-                    pendingCount: pendingRecurringMovements.count,
-                    periodLabel: activePeriodLabel
-                )
-                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+        }
+        .sheet(item: $receiptScanPresentation, onDismiss: {
+            handleAddMovementDismiss()
+        }) { presentation in
+            AddMovementView(receiptScanDraft: presentation.draft)
+        }
+        .sheet(isPresented: $showingPeriodSheet) {
+            MovementPeriodSheet(
+                selection: selectedDateFilter,
+                month: selectedMonth,
+                year: selectedYear,
+                monthOptions: monthOptions,
+                availableYears: availablePeriodYears,
+                onSelect: { selectedDateFilter = $0 },
+                onSelectMonth: applyCustomPeriod
+            )
+        }
+        .sheet(isPresented: $showingAccountFilterSheet) {
+            MovementAccountPickerSheet(
+                selection: Binding(
+                    get: { selectedAccountFilter },
+                    set: { selectedAccountFilterID = $0?.id }
+                ),
+                allowsAllAccounts: true
+            )
+        }
+        .sheet(isPresented: $showingFiltersSheet) {
+            MovementFiltersSheet(
+                type: selectedTypeFilter,
+                selectedCategories: selectedCategoryFilters,
+                categories: categories
+            ) { type, selectedCategories in
+                selectedTypeFilter = type
+                selectedCategoryFilters = selectedCategories
             }
+        }
+        .sheet(item: $movementToView, onDismiss: {
+            if let movement = movementToDeleteAfterDetail {
+                movementToDeleteAfterDetail = nil
+                movementDetailDismissContext = nil
+                deleteMovement(movement)
+            } else {
+                reloadMovementsIfNeededAfterDetailDismiss()
+            }
+        }) { selection in
+            MovementDetailView(
+                movement: selection.movement,
+                currencyCode: appCurrencyCode,
+                onDelete: { movementToDeleteAfterDetail = selection.movement }
+            )
+        }
+        .sheet(item: $movementToEdit, onDismiss: {
+            handleEditMovementDismiss()
+        }) { selection in
+            AddMovementView(movementToEdit: selection.movement)
+        }
+        .sheet(item: $pendingRecurringToEditAmount) { pending in
+            RecurringOccurrenceAmountEditor(
+                concept: pending.rule.concept,
+                scheduledDate: pending.dueDate,
+                suggestedAmount: pending.rule.amount,
+                currencyCode: appCurrencyCode
+            ) { amount, applyToFuture in
+                try confirmPendingRecurring(
+                    pending,
+                    amount: amount,
+                    applyToFuture: applyToFuture
+                )
+            }
+        }
+        .confirmationDialog(
+            "Movimiento pendiente",
+            isPresented: $showingPendingRecurringActions,
+            titleVisibility: .visible,
+            presenting: pendingRecurringToManage
+        ) { pending in
+            Button("Confirmar") {
+                confirmPendingRecurringImmediately(pending)
+            }
+            Button("Cambiar importe y confirmar") {
+                pendingRecurringToEditAmount = pending
+            }
+            Button("Omitir solo esta vez") {
+                skipPendingRecurring(pending)
+            }
+            if pending.rule.isActive && pending.rule.endDate == nil {
+                Button("Pausar recurrencia") {
+                    pausePendingRecurring(pending)
+                }
+            }
+            Button(pending.rule.automaticToggleTitle) {
+                toggleAutomaticRegistration(pending)
+            }
+            Button("Finalizar recurrencia", role: .destructive) {
+                endPendingRecurring(pending)
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: { pending in
+            Text("\(pending.rule.concept) · \(pending.dueDate.asSpanishShortDate())")
+        }
+        .alert("Acción no disponible", isPresented: $showingPendingAlert) {
+            Button("Aceptar", role: .cancel) {}
+        } message: {
+            Text(pendingAlertMessage)
         }
     }
 
     @ViewBuilder
-    private var filteredEmptyState: some View {
-        let content = FinanceEmptyStateContent(
-            "Sin movimientos con estos filtros",
-            systemImage: "line.3.horizontal.decrease.circle",
-            description: Text("Ajusta cuenta, tipo o búsqueda para ver más resultados")
-        )
+    private var pendingRecurringSection: some View {
+        let pendingMovements = pendingRecurringMovements
+        if !pendingMovements.isEmpty {
+            PendingRecurringSummaryRow(
+                pendingMovements: pendingMovements,
+                isExpanded: isPendingRecurringExpanded
+            ) {
+                withAnimation { isPendingRecurringExpanded.toggle() }
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
 
-        if pendingRecurringMovements.isEmpty {
-            content.financeGlassCenteredEmptyListRow(minHeight: 460)
-        } else {
-            content
-                .padding(.vertical, 16)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+            if isPendingRecurringExpanded {
+                ForEach(pendingMovements) { pending in
+                    pendingRecurringRow(pending)
+                }
+            }
         }
+    }
+
+    private var noMovementsState: some View {
+        FinanceEmptyStateContent(
+            activeAccounts.isEmpty ? "Sin cuentas" : "Sin movimientos",
+            systemImage: activeAccounts.isEmpty ? "building.columns" : "arrow.left.arrow.right.circle",
+            description: Text(activeAccounts.isEmpty
+                              ? "Crea una cuenta en Cuentas para registrar movimientos"
+                              : "Pulsa + para registrar tu primer gasto, ingreso o transferencia")
+        )
+        .financeGlassCenteredEmptyListRow(minHeight: 360)
+    }
+
+    private var filteredEmptyState: some View {
+        FinanceEmptyStateContent(
+            "No hay movimientos",
+            systemImage: "magnifyingglass",
+            description: Text("Prueba con otro periodo, otra cuenta o menos filtros")
+        )
+        .financeGlassCenteredEmptyListRow(minHeight: isPendingRecurringExpanded ? 160 : 360)
     }
 
     @ViewBuilder
@@ -870,12 +694,26 @@ struct MovementsView: View {
         PendingRecurringMovementRowView(
             pending: pending,
             currencyCode: appCurrencyCode,
-            hideBalances: hideBalances,
-            onEditAmount: { pendingRecurringToEditAmount = pending }
+            hideBalances: hideBalances
         )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            pendingRecurringToManage = pending
+            showingPendingRecurringActions = true
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Permite confirmarlo, cambiar el importe u omitirlo")
         .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+        .contextMenu {
+            Button("Confirmar", systemImage: "checkmark") {
+                confirmPendingRecurringImmediately(pending)
+            }
+            Button("Editar importe", systemImage: "pencil") {
+                pendingRecurringToEditAmount = pending
+            }
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
                 confirmPendingRecurringImmediately(pending)
@@ -902,56 +740,76 @@ struct MovementsView: View {
     }
 
     private var movementRowsSection: some View {
-        Group {
-            ForEach(visibleMovementDayGroups) { group in
+        let groups = movementDayGroups
+        let partialDay = canLoadMoreMovements ? groups.last?.id : nil
+
+        return Group {
+            ForEach(groups) { group in
                 Section {
-                    ForEach(group.rows) { row in
-                        movementRow(for: row)
+                    ForEach(group.movements) { movement in
+                        movementRow(for: movement)
                     }
                 } header: {
-                    Text(movementDayTitle(for: group.id))
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .textCase(nil)
-                    .padding(.top, 8)
-                    .accessibilityAddTraits(.isHeader)
+                    dayHeader(for: group, isPartial: group.id == partialDay)
                 }
             }
 
-            if visibleFilteredMovements.count < movementCount {
+            if loadedMovements.count < movementCount {
                 movementPaginationRow
             }
         }
-        .animation(.snappy(duration: 0.28, extraBounce: 0.04), value: visibleFilteredMovements.map(\.id))
-        .animation(.snappy(duration: 0.24, extraBounce: 0), value: recoveredReimbursementAmountsByExpenseID)
+        .animation(.snappy(duration: 0.28, extraBounce: 0.04), value: loadedMovements.map(\.id))
     }
 
-    private func movementRow(for row: MovementRowData) -> some View {
+    private func dayHeader(for group: MovementDayGroup, isPartial: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(dayTitle(for: group.id))
+                .fontWeight(.semibold)
+                .foregroundStyle(Color.primary)
+
+            Spacer(minLength: 8)
+
+            if !isPartial, let total = group.total {
+                Text(total.masked(hideBalances, code: appCurrencyCode))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                    .accessibilityLabel("Total del día: \(total.masked(hideBalances, code: appCurrencyCode))")
+            }
+        }
+        .font(.subheadline)
+        .textCase(nil)
+        .padding(.top, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func movementRow(for movement: Movement) -> some View {
         MovementRowView(
-            movement: row.movement,
+            movement: movement,
             currencyCode: appCurrencyCode,
-            hideBalances: hideBalances,
-            recoveredReimbursementAmount: row.recoveredReimbursementAmount
+            hideBalances: hideBalances
         )
         .transition(.asymmetric(
             insertion: .move(edge: .top).combined(with: .opacity),
             removal: .opacity
         ))
         .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityValue(row.movement.occurredAt.asSpanishShortDate())
+        .accessibilityValue(movement.type == .transfer
+                            ? movement.type.displayName
+                            : movement.category?.name ?? "Sin categoría")
         .accessibilityHint("Abre el detalle del movimiento")
         .onTapGesture {
-            presentMovementDetail(for: row.movement)
+            presentMovementDetail(for: movement)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            if !row.isLocked {
+            if !movementTouchesArchivedAccount(movement) {
                 Button {
-                    presentEditMovement(for: row.movement)
+                    presentEditMovement(for: movement)
                 } label: {
                     Label("Editar", systemImage: "pencil")
                 }
@@ -960,9 +818,7 @@ struct MovementsView: View {
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
-                if let index = visibleFilteredMovements.firstIndex(where: { $0.id == row.movement.id }) {
-                    deleteMovements(at: IndexSet(integer: index))
-                }
+                deleteMovement(movement)
             } label: {
                 Label("Eliminar", systemImage: "trash")
             }
@@ -970,10 +826,12 @@ struct MovementsView: View {
         }
     }
 
-    private func movementDayTitle(for date: Date) -> String {
-        let title = Self.movementDayFormatter.string(from: date)
-        return title.prefix(1).uppercased(with: Self.movementDayFormatter.locale)
-            + title.dropFirst()
+    private func dayTitle(for date: Date) -> String {
+        if calendar.isDateInToday(date) { return "Hoy" }
+        if calendar.isDateInYesterday(date) { return "Ayer" }
+        let isCurrentYear = calendar.isDate(date, equalTo: Date(), toGranularity: .year)
+        let formatter = isCurrentYear ? Self.dayFormatter : Self.dayWithYearFormatter
+        return formatter.string(from: date).sentenceCased
     }
 
     private var movementPaginationRow: some View {
@@ -990,46 +848,44 @@ struct MovementsView: View {
         }
     }
 
-    private func deleteMovements(at offsets: IndexSet) {
-        CrashReportService.shared.recordBreadcrumb("MovementsView.deleteMovements count=\(offsets.count)")
+    private func deleteMovement(_ movement: Movement) {
+        CrashReportService.shared.recordBreadcrumb("MovementsView.deleteMovement")
+
+        guard !movementTouchesArchivedAccount(movement) else {
+            pendingAlertMessage = "No se puede eliminar un movimiento asociado a una cuenta archivada. Sus movimientos se conservan solo como histórico."
+            showingPendingAlert = true
+            return
+        }
 
         var rebuildError: Error?
         withAnimation {
-            for index in offsets {
-                let movement = visibleFilteredMovements[index]
-                guard !movementTouchesArchivedAccount(movement) else {
-                    pendingAlertMessage = "No se puede eliminar un movimiento asociado a una cuenta archivada. Sus movimientos se conservan solo como histórico."
-                    showingPendingAlert = true
-                    continue
-                }
-                unlinkReimbursementsLinkedToDeletedMovement(movement)
-                if let account = movement.account {
-                    switch movement.type {
-                    case .expense:
-                        account.balance += movement.amount
-                    case .income:
-                        account.balance -= movement.amount
-                    case .transfer:
-                        let sourceInvestedAmountBeforeImpact = account.effectiveInvestedAmount
-                        account.balance += movement.amount
-                        if account.isInvestmentAccount {
-                            account.investedAmount = sourceInvestedAmountBeforeImpact + movement.amount
-                        }
-                        if let destination = movement.destinationAccount {
-                            let destinationInvestedAmountBeforeImpact = destination.effectiveInvestedAmount
-                            destination.balance -= movement.amount
-                            if destination.isInvestmentAccount {
-                                destination.investedAmount = max(0, destinationInvestedAmountBeforeImpact - movement.amount)
-                            }
-                            destination.updatedAt = Date()
-                        }
+            unlinkReimbursementsLinkedToDeletedMovement(movement)
+            if let account = movement.account {
+                switch movement.type {
+                case .expense:
+                    account.balance += movement.amount
+                case .income:
+                    account.balance -= movement.amount
+                case .transfer:
+                    let sourceInvestedAmountBeforeImpact = account.effectiveInvestedAmount
+                    account.balance += movement.amount
+                    if account.isInvestmentAccount {
+                        account.investedAmount = sourceInvestedAmountBeforeImpact + movement.amount
                     }
-
-                    account.updatedAt = Date()
+                    if let destination = movement.destinationAccount {
+                        let destinationInvestedAmountBeforeImpact = destination.effectiveInvestedAmount
+                        destination.balance -= movement.amount
+                        if destination.isInvestmentAccount {
+                            destination.investedAmount = max(0, destinationInvestedAmountBeforeImpact - movement.amount)
+                        }
+                        destination.updatedAt = Date()
+                    }
                 }
-                RecurringMovementService.skipAutomaticOccurrence(of: movement, rules: recurringMovements)
-                modelContext.delete(movement)
+
+                account.updatedAt = Date()
             }
+            RecurringMovementService.skipAutomaticOccurrence(of: movement, rules: recurringMovements)
+            modelContext.delete(movement)
             do {
                 _ = try MovementBalanceService.rebuild(in: modelContext)
                 try modelContext.save()
@@ -1247,21 +1103,6 @@ struct MovementsView: View {
         }
     }
 
-    private func fetchRecentlyCreatedMovements(limit: Int) -> [Movement] {
-        do {
-            var descriptor = FetchDescriptor<Movement>(
-                sortBy: [
-                    SortDescriptor(\Movement.createdAt, order: .reverse),
-                    SortDescriptor(\Movement.occurredAt, order: .reverse)
-                ]
-            )
-            descriptor.fetchLimit = limit
-            return try modelContext.fetch(descriptor)
-        } catch {
-            return []
-        }
-    }
-
     private func syncAction(afterDismissFrom baseline: MovementSheetBaseline) -> MovementSyncAction {
         guard let currentCount = currentMovementCount() else { return .reloadAll }
         if currentCount < baseline.movementCount { return .reloadAll }
@@ -1342,25 +1183,6 @@ struct MovementsView: View {
         if loadedMovements.count < targetVisibleCount {
             loadNextMovementPage()
         }
-    }
-
-    private func insertRecentlyCreatedMovements(since baselineLatestCreatedAt: Date?, preferredVisibleCount: Int) {
-        let targetVisibleCount = targetVisibleMovementCount(from: preferredVisibleCount)
-        let candidateLimit = max(Self.movementPageSize * 2, targetVisibleCount + 12)
-        let recentCandidates = fetchRecentlyCreatedMovements(limit: candidateLimit)
-        let existingIDs = Set(loadedMovements.map(\.id))
-
-        let newVisibleMovements = recentCandidates.filter { movement in
-            guard !existingIDs.contains(movement.id) else { return false }
-            if let baselineLatestCreatedAt {
-                guard movement.createdAt > baselineLatestCreatedAt else { return false }
-            }
-            return matchesActiveFilters(movement)
-        }
-
-        guard !newVisibleMovements.isEmpty else { return }
-
-        mergeVisibleMovements(newVisibleMovements, preferredVisibleCount: targetVisibleCount)
     }
 
     private func mergeVisibleMovements(_ newVisibleMovements: [Movement], preferredVisibleCount: Int) {
@@ -1683,7 +1505,9 @@ struct MovementsView: View {
             )
             recurringConfirmationMovements.append(movement)
             HapticFeedback.success()
-            mergeVisibleMovements([movement], preferredVisibleCount: targetVisibleMovementCount(from: loadedMovements.count))
+            if matchesActiveFilters(movement) {
+                mergeVisibleMovements([movement], preferredVisibleCount: targetVisibleMovementCount(from: loadedMovements.count))
+            }
             refreshSummaryAndRecurringStateSilently(refreshAvailableYears: true)
         } catch {
             modelContext.rollback()
@@ -1799,64 +1623,13 @@ struct MovementsView: View {
         monthOptions.first(where: { $0.0 == month })?.1 ?? "Mes"
     }
 
-    private func prepareCustomPeriodDrafts() {
-        customMonthDraft = selectedMonth
-        customYearDraft = selectedYear
-
-        if !availablePeriodYears.contains(customYearDraft), let fallback = availablePeriodYears.first {
-            customYearDraft = fallback
-        }
-    }
-
-    private var selectedAccountFilterTitle: String {
-        guard let selectedAccountFilterID,
-              let account = activeAccounts.first(where: { $0.id == selectedAccountFilterID }) else {
-            return "Todas"
-        }
-
-        return account.name
-    }
-
-    private var activeAdvancedFilterLabel: String {
-        if selectedTypeFilter != .all {
-            return selectedTypeFilter.title
-        }
-
-        return "Todos los tipos de movimientos"
-    }
-
     private var advancedFiltersCount: Int {
         (selectedTypeFilter == .all ? 0 : 1) + (selectedTypeFilter == .transfer ? 0 : selectedCategoryFilters.count)
     }
 
-    @ViewBuilder
-    private var summaryHeaderContent: some View {
-        if isSummaryLoading {
-            MovementSummaryLoadingView()
-        } else {
-            MovementSummaryView(
-                totalIncome: totalIncome,
-                totalExpense: totalExpense,
-                netBalance: netBalance,
-                movementCount: movementCount,
-                currencyCode: appCurrencyCode,
-                hideBalances: hideBalances
-            )
-        }
-    }
-
-    private var accountFilterControl: some View {
-        AccountSelectionMenu(
-            accounts: activeAccounts,
-            selectedAccountID: $selectedAccountFilterID,
-            allowsAllAccounts: true,
-            accessibilityLabel: "Filtrar por cuenta"
-        )
-    }
-
-    private func applyCustomPeriod() {
-        selectedMonth = customMonthDraft
-        selectedYear = customYearDraft
+    private func applyCustomPeriod(month: Int, year: Int) {
+        selectedMonth = month
+        selectedYear = year
 
         if selectedDateFilter == .customMonth {
             reloadMovements()
@@ -1940,814 +1713,509 @@ struct MovementsView: View {
 
     private var filtersHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(activePeriodLabel)
-                        .font(.title3)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Text(activeAdvancedFilterLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                Button {
-                    showingAdvancedFiltersSheet = true
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                        Text("Filtros")
-
-                        if advancedFiltersCount > 0 {
-                            Text("\(advancedFiltersCount)")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.financeAccent, in: Capsule())
-                        }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.financeAccent.opacity(0.13), in: Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Filtros")
-                .accessibilityValue(activeAdvancedFilterLabel)
+            ViewThatFits(in: .horizontal) {
+                filterButtons
+                ScrollView(.horizontal, showsIndicators: false) { filterButtons }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(quickDateFilterChips, id: \.id) { filter in
-                        MovementQuickDatePill(
-                            title: filter.displayName,
-                            isSelected: selectedDateFilter == filter,
-                            action: { selectedDateFilter = filter }
-                        )
-                    }
-
-                    MovementQuickDatePill(
-                        title: selectedDateFilter == .customMonth ? activePeriodLabel : MovementListDateFilter.customMonth.displayName,
-                        systemImage: "calendar.badge.clock",
-                        isSelected: selectedDateFilter == .customMonth,
-                        action: {
-                            prepareCustomPeriodDrafts()
-                            showingCustomPeriodSheet = true
-                        }
-                    )
-                }
-            }
-            .scrollClipDisabled()
+            Text(periodSummaryText)
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .opacity(isSummaryLoading ? 0 : 1)
         }
-        .padding(12)
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.hero)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var floatingFiltersHeader: some View {
-        filtersHeader
-            .background(
-                Rectangle()
-                    .fill(.regularMaterial)
-                    .overlay(alignment: .bottom) {
-                        Divider()
-                            .opacity(0.35)
-                    }
-            )
-    }
+    private var filterButtons: some View {
+        HStack(spacing: 8) {
+            MovementFilterButton(title: activePeriodLabel, isActive: selectedDateFilter != .currentMonth) {
+                showingPeriodSheet = true
+            }
+            .accessibilityLabel("Periodo")
+            .accessibilityValue(activePeriodLabel)
 
-    private func toggleCategoryFilter(_ filter: MovementCategoryFilter) {
-        if selectedCategoryFilters.contains(filter) {
-            selectedCategoryFilters.remove(filter)
-        } else {
-            selectedCategoryFilters.insert(filter)
+            MovementFilterButton(
+                title: selectedAccountFilter?.name ?? "Cuentas",
+                isActive: selectedAccountFilter != nil
+            ) {
+                showingAccountFilterSheet = true
+            }
+            .accessibilityLabel("Cuenta")
+            .accessibilityValue(selectedAccountFilter?.name ?? "Todas las cuentas")
+
+            MovementFilterButton(
+                title: advancedFiltersCount > 0 ? "Filtros · \(advancedFiltersCount)" : "Filtros",
+                isActive: advancedFiltersCount > 0
+            ) {
+                showingFiltersSheet = true
+            }
+            .accessibilityLabel("Filtros")
+            .accessibilityValue(advancedFiltersCount == 0
+                                ? "Ninguno"
+                                : advancedFiltersCount == 1 ? "1 activo" : "\(advancedFiltersCount) activos")
         }
     }
 
     private func pruneCategorySelections() {
-        let validFilters = Set(categoryFilterOptions.map { $0.id })
+        let validFilters = Set(categories.map { MovementCategoryFilter.category($0.id) })
         selectedCategoryFilters = selectedCategoryFilters.intersection(validFilters)
     }
 }
 
-private struct MovementFilterChip: View {
+private struct MovementFilterButton: View {
     let title: String
-    let color: Color
-    let isSelected: Bool
+    let isActive: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.subheadline)
-                .fontWeight(.medium)
-                .foregroundStyle(isSelected ? color : .primary)
-                .financeGlassPill(tint: color, isSelected: isSelected)
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct MovementQuickDatePill: View {
-    let title: String
-    var systemImage: String = "calendar"
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.caption2.weight(.bold))
-                    .symbolRenderingMode(.hierarchical)
-
+            HStack(spacing: 4) {
                 Text(title)
-                    .font(.caption.weight(.semibold))
                     .lineLimit(1)
-            }
-            .foregroundStyle(isSelected ? .white : .primary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(
-                isSelected
-                    ? LinearGradient(colors: [Color.financeAccent.opacity(0.82), Color.financeAccent], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    : LinearGradient(colors: [Color.secondary.opacity(0.12), Color.secondary.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(isSelected ? Color.white.opacity(0.38) : Color.white.opacity(0.26), lineWidth: 0.75)
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct MovementInlineSectionHeader: View {
-    let title: String
-    var count: Int? = nil
-    var systemImage: String? = nil
-    var tint: Color = .blue
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            HStack(spacing: 7) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
-                }
-
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.6)
-                    .foregroundStyle(.primary.opacity(0.82))
-            }
-
-            Spacer(minLength: 12)
-
-            if let count {
-                Text("\(count)")
+                Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(tint.opacity(0.18), in: Capsule())
-                    .foregroundStyle(tint)
             }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(isActive ? Color.financeAccent : Color.primary)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(isActive ? Color.financeAccent.opacity(0.14) : Color.financeSurface, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .padding(.top, 10)
-        .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 6, trailing: 16))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
     }
 }
 
-private struct MovementAdvancedFiltersSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-
-    @Binding var selectedTypeFilter: MovementListTypeFilter
-    @Binding var selectedCategoryFilters: Set<MovementCategoryFilter>
-    let categoryOptions: [(id: MovementCategoryFilter, title: String, iconName: String, iconRaw: String?, color: Color)]
-    var onClearCategories: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            List {
-                MovementInlineSectionHeader(
-                    title: "Tipo de movimiento",
-                    systemImage: "line.3.horizontal.decrease.circle",
-                    tint: .blue
-                )
-
-                Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {
-                        ForEach(MovementListTypeFilter.allCases) { filter in
-                            MovementAdvancedFilterTile(
-                                title: filter.title,
-                                systemImage: iconName(for: filter),
-                                color: filter.color,
-                                isSelected: selectedTypeFilter == filter
-                            ) {
-                                selectedTypeFilter = filter
-                                if filter == .transfer {
-                                    onClearCategories()
-                                }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } footer: {
-                    Text("Las transferencias ocultan categorías porque no tienen categoría asociada.")
-                }
-
-                if selectedTypeFilter != .transfer {
-                    MovementInlineSectionHeader(
-                        title: "Categorías",
-                        systemImage: "tag",
-                        tint: .purple
-                    )
-
-                    Section {
-                        Button {
-                            onClearCategories()
-                        } label: {
-                            HStack {
-                                Label("Todas las categorías", systemImage: "sparkles")
-                                Spacer()
-                                if selectedCategoryFilters.isEmpty {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.blue)
-                                }
-                            }
-                        }
-
-                        ForEach(categoryOptions, id: \.id) { option in
-                            Button {
-                                if selectedCategoryFilters.contains(option.id) {
-                                    selectedCategoryFilters.remove(option.id)
-                                } else {
-                                    selectedCategoryFilters.insert(option.id)
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    if let emoji = CategoryIcon.emoji(from: option.iconRaw) {
-                                        Text(emoji)
-                                            .font(.subheadline)
-                                            .frame(width: 30, height: 30)
-                                            .background(option.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            .accessibilityHidden(true)
-                                    } else {
-                                        Image(systemName: option.iconName)
-                                            .font(.subheadline.weight(.semibold))
-                                            .symbolRenderingMode(.hierarchical)
-                                            .foregroundStyle(option.color.categoryForegroundColor(in: colorScheme))
-                                            .frame(width: 30, height: 30)
-                                            .background(option.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    }
-
-                                    Text(option.title)
-                                        .foregroundStyle(.primary)
-
-                                    Spacer()
-
-                                    if selectedCategoryFilters.contains(option.id) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(option.color.categoryForegroundColor(in: colorScheme))
-                                    }
-                                }
-                            }
-                            .accessibilityAddTraits(selectedCategoryFilters.contains(option.id) ? .isSelected : [])
-                        }
-                    }
-                }
-            }
-            .financeGlassListContainer()
-            .navigationTitle("Ajustar filtros")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Restablecer") {
-                        selectedTypeFilter = .all
-                        onClearCategories()
-                    }
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Listo") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-        }
-    }
-
-    private func iconName(for filter: MovementListTypeFilter) -> String {
-        switch filter {
-        case .all: return "circle.grid.2x2.fill"
-        case .expense: return "arrow.down.left.circle.fill"
-        case .income: return "arrow.up.right.circle.fill"
-        case .transfer: return "arrow.left.arrow.right.circle.fill"
-        }
-    }
-}
-
-private struct MovementAdvancedFilterTile: View {
+/// Fila de selección con marca de verificación.
+private struct MovementFilterOptionRow<Icon: View>: View {
     let title: String
-    let systemImage: String
-    let color: Color
     let isSelected: Bool
     let action: () -> Void
+    @ViewBuilder let icon: Icon
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.title3)
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(color)
-
+            HStack(spacing: 12) {
+                icon
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 0)
-
+                Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(color)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color.financeAccent)
+                        .accessibilityHidden(true)
                 }
             }
-            .financeInsetCard(cornerRadius: 18)
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(isSelected ? color.opacity(0.55) : Color.clear, lineWidth: 1.2)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-private struct MovementCustomMonthSheet: View {
+extension MovementFilterOptionRow where Icon == EmptyView {
+    init(title: String, isSelected: Bool, action: @escaping () -> Void) {
+        self.init(title: title, isSelected: isSelected, action: action) { EmptyView() }
+    }
+}
+
+private struct MovementFiltersSheet: View {
     @Environment(\.dismiss) private var dismiss
 
-    let monthOptions: [(Int, String)]
-    let availableYears: [Int]
-    @Binding var selectedMonth: Int
-    @Binding var selectedYear: Int
-    var onApply: () -> Void
+    let categories: [MovementCategory]
+    let onApply: (MovementListTypeFilter, Set<MovementCategoryFilter>) -> Void
+    private let hasActiveFilters: Bool
+
+    @State private var type: MovementListTypeFilter
+    @State private var selectedCategories: Set<MovementCategoryFilter>
+
+    init(
+        type: MovementListTypeFilter,
+        selectedCategories: Set<MovementCategoryFilter>,
+        categories: [MovementCategory],
+        onApply: @escaping (MovementListTypeFilter, Set<MovementCategoryFilter>) -> Void
+    ) {
+        self.categories = categories
+        self.onApply = onApply
+        hasActiveFilters = type != .all || !selectedCategories.isEmpty
+        _type = State(initialValue: type)
+        _selectedCategories = State(initialValue: selectedCategories)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                MovementInlineSectionHeader(
-                    title: "Mes",
-                    systemImage: "calendar",
-                    tint: .blue
-                )
-
-                Section {
-                    Picker("Mes", selection: $selectedMonth) {
-                        ForEach(monthOptions, id: \.0) { month, name in
-                            Text(name).tag(month)
+                if hasActiveFilters {
+                    Section {
+                        Button("Quitar filtros") {
+                            onApply(.all, [])
+                            dismiss()
                         }
                     }
+                    .financeGlassFormSection()
                 }
 
-                MovementInlineSectionHeader(
-                    title: "Año",
-                    systemImage: "calendar.circle",
-                    tint: .indigo
-                )
-
                 Section {
-                    Picker("Año", selection: $selectedYear) {
-                        ForEach(availableYears, id: \.self) { year in
-                            Text(verbatim: String(year)).tag(year)
+                    ForEach(MovementListTypeFilter.allCases) { option in
+                        MovementFilterOptionRow(title: option.title, isSelected: type == option) {
+                            type = option
                         }
                     }
+                } header: {
+                    FinanceGlassSectionHeader(title: "Tipo")
+                }
+                .financeGlassFormSection()
+
+                if type != .transfer {
+                    categoriesSection
                 }
             }
-            .financeGlassListContainer()
-            .navigationTitle("Periodo personalizado")
+            .financeFormContainer()
+            .navigationTitle("Filtros")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar") {
-                        dismiss()
-                    }
+                    FinanceCancelButton { dismiss() }
                 }
-
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Aplicar") {
-                        onApply()
+                    FinanceConfirmButton("Aplicar filtros") {
+                        onApply(type, type == .transfer ? [] : selectedCategories)
                         dismiss()
                     }
-                    .fontWeight(.semibold)
                 }
             }
         }
     }
+
+    private var categoriesSection: some View {
+        Section {
+            MovementFilterOptionRow(title: "Todas", isSelected: selectedCategories.isEmpty) {
+                selectedCategories.removeAll()
+            }
+
+            ForEach(categories) { category in
+                let filter = MovementCategoryFilter.category(category.id)
+                MovementFilterOptionRow(title: category.name, isSelected: selectedCategories.contains(filter)) {
+                    if selectedCategories.remove(filter) == nil {
+                        selectedCategories.insert(filter)
+                    }
+                } icon: {
+                    CategoryIconView(iconRaw: category.iconRaw, color: category.color, size: 28)
+                }
+            }
+        } header: {
+            FinanceGlassSectionHeader(title: "Categorías")
+        }
+        .financeGlassFormSection()
+    }
 }
 
-private struct PendingRecurringPeriodHintRow: View {
-    let pendingCount: Int
-    let periodLabel: String
+private struct MovementPeriodSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let selection: MovementListDateFilter
+    let monthOptions: [(Int, String)]
+    let availableYears: [Int]
+    let onSelect: (MovementListDateFilter) -> Void
+    let onSelectMonth: (Int, Int) -> Void
+
+    @State private var month: Int
+    @State private var year: Int
+
+    init(
+        selection: MovementListDateFilter,
+        month: Int,
+        year: Int,
+        monthOptions: [(Int, String)],
+        availableYears: [Int],
+        onSelect: @escaping (MovementListDateFilter) -> Void,
+        onSelectMonth: @escaping (Int, Int) -> Void
+    ) {
+        self.selection = selection
+        self.monthOptions = monthOptions
+        self.availableYears = availableYears
+        self.onSelect = onSelect
+        self.onSelectMonth = onSelectMonth
+        _month = State(initialValue: month)
+        _year = State(initialValue: availableYears.contains(year) ? year : availableYears.first ?? year)
+    }
+
+    private var monthTitle: String {
+        let name = monthOptions.first { $0.0 == month }?.1 ?? "Mes"
+        return "\(name.lowercased()) de \(year)"
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "calendar.badge.exclamationmark")
-                .font(.subheadline)
-                .foregroundStyle(.blue)
-                .padding(.top, 2)
+        NavigationStack {
+            Form {
+                Section {
+                    ForEach(MovementListDateFilter.allCases.filter { $0 != .customMonth }) { option in
+                        MovementFilterOptionRow(title: option.displayName, isSelected: selection == option) {
+                            onSelect(option)
+                            dismiss()
+                        }
+                    }
+                }
+                .financeGlassFormSection()
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(pendingCount) recurrentes próximos")
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-
-                Text("Con el periodo \"\(periodLabel)\" no se muestran en detalle. Cambia a \"Mes actual\" o revisa la pestaña Calendario.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Section {
+                    Picker("Mes", selection: $month) {
+                        ForEach(monthOptions, id: \.0) { value, name in
+                            Text(name).tag(value)
+                        }
+                    }
+                    Picker("Año", selection: $year) {
+                        ForEach(availableYears, id: \.self) { value in
+                            Text(verbatim: String(value)).tag(value)
+                        }
+                    }
+                    Button("Ver \(monthTitle)") {
+                        onSelectMonth(month, year)
+                        dismiss()
+                    }
+                } header: {
+                    FinanceGlassSectionHeader(title: MovementListDateFilter.customMonth.displayName)
+                }
+                .pickerStyle(.navigationLink)
+                .financeGlassFormSection()
             }
-
-            Spacer(minLength: 0)
+            .financeFormContainer()
+            .navigationTitle("Periodo")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    FinanceCancelButton { dismiss() }
+                }
+            }
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 14)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .padding(.vertical, 2)
     }
 }
 
-private struct MovementSummaryView: View {
-    let totalIncome: Decimal
-    let totalExpense: Decimal
-    let netBalance: Decimal
-    let movementCount: Int
+/// Resume los pendientes en una fila que despliega la lista.
+private struct PendingRecurringSummaryRow: View {
+    let pendingMovements: [PendingRecurringMovement]
+    let isExpanded: Bool
+    let action: () -> Void
+
+    private var automaticCount: Int {
+        pendingMovements.filter(\.isScheduledAutomatically).count
+    }
+
+    private var overdueCount: Int {
+        pendingMovements.filter { $0.status == .overdue }.count
+    }
+
+    private var title: String {
+        let manualCount = pendingMovements.count - automaticCount
+        let isOnlyPayments = pendingMovements.allSatisfy { $0.rule.type == .expense }
+        let noun = isOnlyPayments ? "pago" : "movimiento"
+
+        if manualCount == 0 {
+            return automaticCount == 1
+                ? "1 \(noun) se anotará solo"
+                : "\(automaticCount) \(noun)s se anotarán solos"
+        }
+        return manualCount == 1 ? "1 \(noun) pendiente" : "\(manualCount) \(noun)s pendientes"
+    }
+
+    private var detail: String? {
+        var parts: [String] = []
+        if overdueCount > 0 {
+            parts.append(overdueCount == 1 ? "1 vencido" : "\(overdueCount) vencidos")
+        }
+        if automaticCount > 0, automaticCount < pendingMovements.count {
+            parts.append(automaticCount == 1 ? "1 más se anotará solo" : "\(automaticCount) más se anotarán solos")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: "clock")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(overdueCount > 0 ? Color.orange : Color.financeAccent)
+                    .frame(width: 36)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    if let detail {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(isExpanded ? "Desplegado" : "Plegado")
+    }
+}
+
+/// Fila de dos líneas: icono de la categoría, concepto e importe; debajo, el detalle.
+private struct MovementRowLayout: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let type: MovementType
+    let category: MovementCategory?
+    let concept: String
+    let detail: Text
+    let amount: Decimal
     let currencyCode: String
     let hideBalances: Bool
 
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                SummaryPill(title: "Ingresos", value: totalIncome.masked(hideBalances, code: currencyCode), color: .green)
-                Divider().opacity(0.35)
-                SummaryPill(title: "Gastos", value: totalExpense.masked(hideBalances, code: currencyCode), color: .red)
-            }
+    private var amountText: String {
+        let text = (type == .transfer ? amount : amount * type.signMultiplier)
+            .masked(hideBalances, code: currencyCode)
+        return type == .income && !hideBalances ? "+\(text)" : text
+    }
 
-            Divider().opacity(0.25)
-
-            HStack(spacing: 8) {
-                SummaryPill(title: "Balance", value: netBalance.masked(hideBalances, code: currencyCode), color: netBalance >= 0 ? .green : .red)
-                Divider().opacity(0.35)
-                SummaryPill(title: "Movimientos", value: "\(movementCount)", color: .financeAccent)
-            }
+    private var amountColor: Color {
+        switch type {
+        case .expense: return .primary
+        case .income: return .green
+        case .transfer: return .secondary
         }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-    }
-}
-
-private struct MovementSummaryLoadingView: View {
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color.secondary.opacity(0.14))
-                    .frame(height: 48)
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color.secondary.opacity(0.14))
-                    .frame(height: 48)
-            }
-
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.secondary.opacity(0.12))
-                .frame(height: 30)
-
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.secondary.opacity(0.12))
-                .frame(height: 30)
-        }
-        .financeGlassCard(cornerRadius: FinanceGlassTokens.Radius.card)
-        .redacted(reason: .placeholder)
-    }
-}
-
-private struct SummaryPill: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    let title: String
-    let value: String
-    let color: Color
-
-    private var titleColor: Color {
-        colorScheme == .dark ? .white.opacity(0.82) : .black.opacity(0.88)
-    }
-
-    private var valueColor: Color {
-        colorScheme == .dark ? .white : .black.opacity(0.96)
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Circle()
-                .fill(color.opacity(colorScheme == .dark ? 0.35 : 0.22))
-                .frame(width: 8, height: 8)
+        let titleLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(titleColor)
+        HStack(spacing: 12) {
+            icon
 
-                Text(value)
+            VStack(alignment: .leading, spacing: 2) {
+                titleLayout {
+                    Text(concept)
+                        .foregroundStyle(.primary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Text(amountText)
+                        .fontWeight(.medium)
+                        .monospacedDigit()
+                        .foregroundStyle(amountColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .layoutPriority(1)
+                }
+                .font(.body)
+
+                detail
                     .font(.subheadline)
-                    .fontWeight(.bold)
-                    .foregroundStyle(valueColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if type != .transfer, let category {
+            CategoryIconView(iconRaw: category.iconRaw, color: category.color, size: 36)
+        } else {
+            Image(systemName: type == .transfer ? "arrow.left.arrow.right" : "tag")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 36)
+                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 36 * 0.24))
+                .accessibilityHidden(true)
+        }
     }
 }
 
 private struct PendingRecurringMovementRowView: View {
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "es_ES")
+        formatter.dateFormat = "d MMM"
+        return formatter
+    }()
+
     let pending: PendingRecurringMovement
     let currencyCode: String
     let hideBalances: Bool
-    let onEditAmount: () -> Void
 
-    private var statusColor: Color {
+    private var statusText: String {
+        let day = Self.dayFormatter.string(from: pending.dueDate)
+        if pending.isScheduledAutomatically { return "\(day), automático" }
         switch pending.status {
-        case .overdue:
-            return .red
-        case .dueToday:
-            return .orange
-        case .upcoming:
-            return .blue
-        }
-    }
-
-    private var amountText: String {
-        switch pending.rule.type {
-        case .expense, .income:
-            return (pending.rule.amount * pending.rule.type.signMultiplier).masked(hideBalances, code: currencyCode)
-        case .transfer:
-            return pending.rule.amount.masked(hideBalances, code: currencyCode)
-        }
-    }
-
-    private var statusTitle: String {
-        if pending.isScheduledAutomatically { return "Automático" }
-        switch pending.status {
-        case .overdue:
-            return "Vencido"
-        case .dueToday:
-            return "Hoy"
-        case .upcoming:
-            return "Pendiente"
+        case .overdue: return "Venció el \(day)"
+        case .dueToday: return "Hoy"
+        case .upcoming: return day
         }
     }
 
     var body: some View {
-        let badges: [MovementRowBadge] = {
-            guard let categoryName = pending.rule.category?.name,
-                  let categoryIconName = pending.rule.category?.iconName,
-                  let categoryColor = pending.rule.category?.color else {
-                return []
-            }
+        let status = Text(statusText)
+            .foregroundStyle(pending.status == .overdue ? Color.orange : Color.secondary)
 
-            return [
-                MovementRowBadge(
-                    id: "category",
-                    name: categoryName,
-                    iconName: categoryIconName,
-                    color: categoryColor,
-                    iconRaw: pending.rule.category?.iconRaw
-                )
-            ]
-        }()
-
-        RecurringMovementRowContent(
+        MovementRowLayout(
             type: pending.rule.type,
+            category: pending.rule.category,
             concept: pending.rule.concept,
-            badges: badges,
-            detailLines: [pending.rule.accountsText],
-            amountText: amountText,
-            trailingPill: MovementTrailingPill(title: statusTitle, color: statusColor),
-            dateText: pending.dueDate.asSpanishShortDate(),
-            style: .movementListCard
+            detail: Text("\(status) · \(pending.rule.accountsText)"),
+            amount: pending.rule.amount,
+            currencyCode: currencyCode,
+            hideBalances: hideBalances
         )
-        .contextMenu {
-            Button(action: onEditAmount) {
-                Label("Editar importe", systemImage: "pencil")
-            }
-        }
     }
 }
 
-@MainActor
-private struct MovementRowView: View, @MainActor Equatable {
-    @Environment(\.colorScheme) private var colorScheme
-
+private struct MovementRowView: View {
     let movement: Movement
     let currencyCode: String
     let hideBalances: Bool
-    let recoveredReimbursementAmount: Decimal
 
-    static func == (lhs: MovementRowView, rhs: MovementRowView) -> Bool {
-        lhs.movement.id == rhs.movement.id
-            && lhs.currencyCode == rhs.currencyCode
-            && lhs.hideBalances == rhs.hideBalances
-            && lhs.recoveredReimbursementAmount == rhs.recoveredReimbursementAmount
-            && lhs.movement.amount == rhs.movement.amount
-            && lhs.movement.personalAmount == rhs.movement.personalAmount
-            && lhs.movement.resultingBalance == rhs.movement.resultingBalance
-            && lhs.movement.occurredAt == rhs.movement.occurredAt
+    private var accountText: String {
+        let account = movement.account?.name ?? "Cuenta eliminada"
+        guard movement.type == .transfer else { return account }
+        return "\(account) → \(movement.destinationAccount?.name ?? "Cuenta eliminada")"
     }
 
-    private var accountAndBankText: String {
-        let accountText = movement.account?.name ?? "Cuenta eliminada"
-        if movement.type == .transfer {
-            let destinationText = movement.destinationAccount?.name ?? "Cuenta eliminada"
-            return "\(accountText) -> \(destinationText)"
-        }
-        return accountText
-    }
-
-    private var balanceAfterText: String? {
-        guard let resultingBalance = movement.resultingBalance else { return nil }
-        return "Saldo: \(resultingBalance.masked(hideBalances, code: currencyCode))"
-    }
-
-    private var detailLines: [String] {
-        var lines: [String] = [accountAndBankText]
-        if let balanceAfterText {
-            lines.append(balanceAfterText)
-        }
-
-        return lines
-    }
-
-    private var badgeItems: [MovementRowBadge] {
-        if movement.type == .transfer {
-            return [
-                MovementRowBadge(
-                    id: "transfer",
-                    name: "Transferencia",
-                    iconName: "arrow.left.arrow.right",
-                    color: .blue
-                )
-            ]
-        }
-
-        var items: [MovementRowBadge] = [
-            MovementRowBadge(
-                id: "category",
-                name: movement.category?.name ?? "Sin categoría",
-                iconName: movement.category?.iconName ?? "tag",
-                color: movement.category?.color ?? .secondary,
-                iconRaw: movement.category?.iconRaw
-            )
-        ]
-
+    /// Solo cuando el importe no es, o no del todo, un gasto o ingreso propio.
+    private var ownershipText: String? {
         if movement.isReimbursementIncome {
-            items.append(
-                MovementRowBadge(
-                    id: "reimbursement",
-                    name: "Reembolso",
-                    iconName: "arrow.uturn.left.circle",
-                    color: .blue
-                )
-            )
+            // El concepto propuesto ya empieza por «Reembolso: …».
+            return movement.concept.localizedCaseInsensitiveContains("reembolso") ? nil : "Reembolso"
         }
-
-        if movement.isSharedExpense {
-            items.append(
-                MovementRowBadge(
-                    id: "shared",
-                    name: "Compartido",
-                    iconName: "person.2.fill",
-                    color: .orange
-                )
-            )
-        }
-
-        return items
+        guard movement.isSharedExpense, let ownPart = movement.normalizedPersonalAmount else { return nil }
+        return ownPart == 0
+            ? "No cuenta como gasto"
+            : "Tu parte: \(ownPart.masked(hideBalances, code: currencyCode))"
     }
 
     var body: some View {
-        movementIdentity
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .background(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.038), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 1)
-            )
-            .padding(.vertical, 2)
-            .contentTransition(.opacity)
+        MovementRowLayout(
+            type: movement.type,
+            category: movement.category,
+            concept: movement.concept,
+            detail: Text([ownershipText, accountText].compactMap { $0 }.joined(separator: " · ")),
+            amount: movement.amount,
+            currencyCode: currencyCode,
+            hideBalances: hideBalances
+        )
     }
-
-    private var movementIdentity: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: movement.type.icon)
-                .font(.body.weight(.semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(movement.type.color)
-                .frame(width: 40, height: 40)
-                .background(movement.type.color.opacity(colorScheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .top, spacing: 20) {
-                    Text(movement.concept)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    amountColumn
-                        .frame(width: 100, alignment: .trailing)
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(badgeItems) { badge in
-                            CategoryChipView(name: badge.name, iconName: badge.iconName, iconRaw: badge.iconRaw, color: badge.color)
-                                .fixedSize()
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(badgeItems) { badge in
-                            CategoryChipView(name: badge.name, iconName: badge.iconName, iconRaw: badge.iconRaw, color: badge.color)
-                        }
-                    }
-                }
-
-                ForEach(detailLines, id: \.self) { line in
-                    Text(line)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var amountColumn: some View {
-        Text(displayAmount)
-            .font(.headline.weight(.semibold))
-            .foregroundStyle(displayAmountColor)
-            .fixedSize(horizontal: false, vertical: true)
-            .multilineTextAlignment(.trailing)
-    }
-
-    private var displayAmount: String {
-        switch movement.type {
-        case .expense, .income:
-            return movement.signedAmount.masked(hideBalances, code: currencyCode)
-        case .transfer:
-            return movement.amount.masked(hideBalances, code: currencyCode)
-        }
-    }
-
-    private var displayAmountColor: Color {
-        switch movement.type {
-        case .expense:
-            return .red
-        case .income:
-            return .green
-        case .transfer:
-            return .blue
-        }
-    }
-
 }
