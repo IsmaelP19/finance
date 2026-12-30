@@ -44,6 +44,11 @@ struct PendingRecurringMovement: Identifiable {
     var id: String {
         "\(rule.id.uuidString)-\(Int(dueDate.timeIntervalSince1970))"
     }
+
+    /// Se anotará sola al llegar el día: no requiere nada del usuario.
+    var isScheduledAutomatically: Bool {
+        rule.registersAutomatically && status == .upcoming
+    }
 }
 
 struct SkippedRecurringOccurrence: Identifiable {
@@ -57,8 +62,8 @@ struct SkippedRecurringOccurrence: Identifiable {
 
 enum RecurringMovementServiceError: LocalizedError {
     case invalidAmount
-    case transferNotSupported
     case missingAccount
+    case sameAccounts
     case inactiveAccount
     case occurrenceAlreadyResolved
     case occurrenceNotSkipped
@@ -69,10 +74,10 @@ enum RecurringMovementServiceError: LocalizedError {
         switch self {
         case .invalidAmount:
             return "El importe debe ser mayor que cero."
-        case .transferNotSupported:
-            return "Las transferencias no se pueden confirmar como recurrentes."
         case .missingAccount:
             return "La cuenta asociada ya no está disponible. Edita la recurrencia para continuar."
+        case .sameAccounts:
+            return "La cuenta de origen y la de destino no pueden ser la misma."
         case .inactiveAccount:
             return "La cuenta asociada está archivada. Finaliza o edita la recurrencia para continuar."
         case .occurrenceAlreadyResolved:
@@ -105,7 +110,6 @@ enum RecurringMovementService {
         calendar: Calendar = recurrenceCalendar
     ) -> [SkippedRecurringOccurrence] {
         rules
-            .filter { $0.type != .transfer }
             .flatMap { rule in
                 rule.skippedOccurrenceDates.map { skippedDate in
                     SkippedRecurringOccurrence(
@@ -122,15 +126,20 @@ enum RecurringMovementService {
             }
     }
 
+    /// - Parameter lookbackDays: días atrás en los que se buscan vencidos, además
+    ///   del mes en curso que siempre se incluye.
     static func pendingMovements(
         for rules: [RecurringMovement],
         confirmedMovements: [Movement],
         now: Date = Date(),
         horizonDays: Int = 90,
+        lookbackDays: Int = 0,
         calendar: Calendar = recurrenceCalendar
     ) -> [PendingRecurringMovement] {
         let today = calendar.startOfDay(for: now)
-        let pendingInterval = pendingWindow(for: now, horizonDays: horizonDays, calendar: calendar)
+        let pendingInterval = pendingWindow(
+            for: now, horizonDays: horizonDays, lookbackDays: lookbackDays, calendar: calendar
+        )
 
         let confirmedOccurrences = Set(
             confirmedMovements.compactMap { movement -> OccurrenceKey? in
@@ -145,8 +154,8 @@ enum RecurringMovementService {
         var pending: [PendingRecurringMovement] = []
 
         for rule in rules {
-            guard (rule.isActive || rule.endDate != nil), rule.type != .transfer else { continue }
-            guard rule.account?.isActive == true else { continue }
+            guard rule.isActive || rule.endDate != nil else { continue }
+            guard rule.hasActiveAccounts else { continue }
             let skippedOccurrences = Set(
                 rule.skippedOccurrenceDates.map { calendar.startOfDay(for: $0) }
             )
@@ -291,10 +300,19 @@ enum RecurringMovementService {
         return index
     }
 
-    private static func pendingWindow(for date: Date, horizonDays: Int, calendar: Calendar) -> DateInterval {
+    private static func pendingWindow(
+        for date: Date,
+        horizonDays: Int,
+        lookbackDays: Int,
+        calendar: Calendar
+    ) -> DateInterval {
         let startComponents = calendar.dateComponents([.year, .month], from: date)
-        let start = calendar.date(from: startComponents) ?? calendar.startOfDay(for: date)
+        let monthStart = calendar.date(from: startComponents) ?? calendar.startOfDay(for: date)
         let reference = calendar.startOfDay(for: date)
+        let start = min(
+            monthStart,
+            calendar.date(byAdding: .day, value: -max(lookbackDays, 0), to: reference) ?? monthStart
+        )
         let safeHorizonDays = max(horizonDays, 1)
         let end = calendar.date(byAdding: .day, value: safeHorizonDays, to: reference) ?? date
         return DateInterval(start: start, end: end)
@@ -414,19 +432,25 @@ enum RecurringMovementService {
         amount: Decimal,
         applyToFuture: Bool,
         currencyCode: String,
+        occurredAt: Date = Date(),
         in modelContext: ModelContext,
         calendar: Calendar = recurrenceCalendar
     ) throws -> Movement {
         guard amount > 0 else {
             throw RecurringMovementServiceError.invalidAmount
         }
-        guard rule.type != .transfer else {
-            throw RecurringMovementServiceError.transferNotSupported
-        }
         guard let account = rule.account else {
             throw RecurringMovementServiceError.missingAccount
         }
-        guard account.isActive else {
+        if rule.type == .transfer {
+            guard let destination = rule.destinationAccount else {
+                throw RecurringMovementServiceError.missingAccount
+            }
+            guard destination.id != account.id else {
+                throw RecurringMovementServiceError.sameAccounts
+            }
+        }
+        guard rule.hasActiveAccounts else {
             throw RecurringMovementServiceError.inactiveAccount
         }
 
@@ -461,7 +485,7 @@ enum RecurringMovementService {
         case .income:
             account.balance += amount
         case .transfer:
-            break
+            applyTransfer(of: amount, from: account, to: movementRule.destinationAccount, currencyCode: currencyCode)
         }
         account.updatedAt = Date()
 
@@ -469,10 +493,10 @@ enum RecurringMovementService {
             concept: movementRule.concept,
             amount: amount,
             type: movementRule.type,
-            occurredAt: Date(),
+            occurredAt: occurredAt,
             account: account,
-            destinationAccount: nil,
-            category: movementRule.category,
+            destinationAccount: movementRule.type == .transfer ? movementRule.destinationAccount : nil,
+            category: movementRule.type == .transfer ? nil : movementRule.category,
             notes: movementRule.notes,
             resultingBalance: account.balance,
             recurringRuleId: movementRule.id,
@@ -485,6 +509,27 @@ enum RecurringMovementService {
         _ = try MovementBalanceService.rebuild(in: modelContext)
         try modelContext.save()
         return movement
+    }
+
+    private static func applyTransfer(
+        of amount: Decimal,
+        from source: BankAccount,
+        to destination: BankAccount?,
+        currencyCode: String
+    ) {
+        let sourceInvested = source.effectiveInvestedAmount
+        source.balance -= amount
+        if source.isInvestmentAccount {
+            source.investedAmount = max(0, sourceInvested - amount)
+        }
+        guard let destination else { return }
+        let destinationInvested = destination.effectiveInvestedAmount
+        destination.currency = currencyCode
+        destination.balance += amount
+        if destination.isInvestmentAccount {
+            destination.investedAmount = destinationInvested + amount
+        }
+        destination.updatedAt = Date()
     }
 
     @MainActor
@@ -511,6 +556,21 @@ enum RecurringMovementService {
         rule.skippedOccurrenceDates.append(calendar.startOfDay(for: dueDate))
         rule.updatedAt = Date()
         try modelContext.save()
+    }
+
+    /// Al borrar una transferencia anotada sola se omite su fecha: si no, la app
+    /// volvería a anotarla en la siguiente apertura. No guarda el contexto.
+    static func skipAutomaticOccurrence(
+        of movement: Movement,
+        rules: [RecurringMovement],
+        calendar: Calendar = recurrenceCalendar
+    ) {
+        guard let rule = rules.first(where: { $0.id == movement.recurringRuleId }),
+              rule.registersAutomatically else { return }
+        let dueDate = calendar.startOfDay(for: movement.recurringScheduledAt ?? movement.occurredAt)
+        guard !isOccurrenceSkipped(rule: rule, dueDate: dueDate, calendar: calendar) else { return }
+        rule.skippedOccurrenceDates.append(dueDate)
+        rule.updatedAt = Date()
     }
 
     @MainActor
@@ -623,12 +683,14 @@ enum RecurringMovementService {
             startDate: boundary,
             endDate: previousEndDate,
             account: rule.account,
+            destinationAccount: rule.destinationAccount,
             category: rule.category,
             notes: rule.notes,
             isActive: true,
             skippedOccurrenceDates: previousSkippedDates.filter {
                 calendar.startOfDay(for: $0) >= boundary
-            }
+            },
+            autoRegisterFrom: rule.autoRegisterFrom
         )
 
         futureRule.debtId = rule.debtId

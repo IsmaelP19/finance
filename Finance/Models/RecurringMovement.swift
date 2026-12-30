@@ -44,20 +44,37 @@ final class RecurringMovement {
     var skippedOccurrenceDatesData: Data = Data()
     /// Deuda cuya cuota representa esta regla.
     var debtId: UUID?
+    /// Solo en transferencias: si tiene valor, las ocurrencias desde ese día se
+    /// anotan solas al abrir la app. Sin valor, hay que confirmarlas.
+    var autoRegisterFrom: Date?
     var createdAt: Date
     var updatedAt: Date
 
     var account: BankAccount?
+    /// Cuenta que recibe el dinero en las transferencias.
+    var destinationAccount: BankAccount?
     var category: MovementCategory?
 
     var type: MovementType {
-        get {
-            let resolved = MovementType(rawValue: typeRaw) ?? .expense
-            return resolved == .transfer ? .expense : resolved
-        }
-        set {
-            typeRaw = newValue == .transfer ? MovementType.expense.rawValue : newValue.rawValue
-        }
+        get { MovementType(rawValue: typeRaw) ?? .expense }
+        set { typeRaw = newValue.rawValue }
+    }
+
+    var registersAutomatically: Bool {
+        type == .transfer && autoRegisterFrom != nil
+    }
+
+    /// Una transferencia necesita sus dos cuentas activas para poder registrarse.
+    var hasActiveAccounts: Bool {
+        guard account?.isActive == true else { return false }
+        return type != .transfer || destinationAccount?.isActive == true
+    }
+
+    /// Cuenta, o «origen → destino» en las transferencias.
+    var accountsText: String {
+        let source = account?.name ?? "Cuenta no disponible"
+        guard type == .transfer else { return source }
+        return "\(source) → \(destinationAccount?.name ?? "Cuenta no disponible")"
     }
 
     var frequency: RecurringMovementFrequency {
@@ -84,20 +101,24 @@ final class RecurringMovement {
         startDate: Date,
         endDate: Date? = nil,
         account: BankAccount? = nil,
+        destinationAccount: BankAccount? = nil,
         category: MovementCategory? = nil,
         notes: String = "",
         isActive: Bool = true,
-        skippedOccurrenceDates: [Date] = []
+        skippedOccurrenceDates: [Date] = [],
+        autoRegisterFrom: Date? = nil
     ) {
         self.id = UUID()
         self.concept = concept
         self.amount = amount
-        self.typeRaw = type == .transfer ? MovementType.expense.rawValue : type.rawValue
+        self.typeRaw = type.rawValue
         self.frequencyRaw = frequency.rawValue
         self.dayOfMonth = min(max(dayOfMonth, 1), 31)
         self.startDate = startDate
         self.endDate = endDate
         self.account = account
+        self.destinationAccount = destinationAccount
+        self.autoRegisterFrom = autoRegisterFrom
         self.category = category
         self.notes = notes
         self.isActive = isActive
@@ -126,6 +147,8 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
     let accountId: UUID?
     let categoryId: UUID?
     let debtId: UUID?
+    let destinationAccountId: UUID?
+    let autoRegisterFrom: Date?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -144,6 +167,8 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         case accountId
         case categoryId
         case debtId
+        case destinationAccountId
+        case autoRegisterFrom
     }
 
     init(from recurring: RecurringMovement) {
@@ -163,6 +188,8 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         accountId = recurring.account?.id
         categoryId = recurring.category?.id
         debtId = recurring.debtId
+        destinationAccountId = recurring.destinationAccount?.id
+        autoRegisterFrom = recurring.autoRegisterFrom
     }
 
     init(from decoder: Decoder) throws {
@@ -183,13 +210,17 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
         accountId = try container.decodeIfPresent(UUID.self, forKey: .accountId)
         categoryId = try container.decodeIfPresent(UUID.self, forKey: .categoryId)
         debtId = try container.decodeIfPresent(UUID.self, forKey: .debtId)
+        destinationAccountId = try container.decodeIfPresent(UUID.self, forKey: .destinationAccountId)
+        autoRegisterFrom = try container.decodeIfPresent(Date.self, forKey: .autoRegisterFrom)
     }
 
     func toModel() -> RecurringMovement {
+        // Las copias antiguas no guardaban destino: sin él no puede ser una transferencia.
+        let decodedType = MovementType(rawValue: type) ?? .expense
         let recurring = RecurringMovement(
             concept: concept,
             amount: amount,
-            type: MovementType(rawValue: type) ?? .expense,
+            type: decodedType == .transfer && destinationAccountId == nil ? .expense : decodedType,
             frequency: RecurringMovementFrequency(rawValue: frequency) ?? .monthly,
             dayOfMonth: dayOfMonth,
             startDate: startDate,
@@ -198,7 +229,8 @@ nonisolated struct RecurringMovementDTO: Codable, Sendable {
             category: nil,
             notes: notes,
             isActive: isActive,
-            skippedOccurrenceDates: skippedOccurrenceDates
+            skippedOccurrenceDates: skippedOccurrenceDates,
+            autoRegisterFrom: autoRegisterFrom
         )
 
         recurring.id = id

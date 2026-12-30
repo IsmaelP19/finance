@@ -142,8 +142,12 @@ private extension RecurringMovementDTO {
         updatedAt: Date,
         accountId: UUID?,
         categoryId: UUID?,
-        debtId: UUID?
+        debtId: UUID?,
+        destinationAccountId: UUID?,
+        autoRegisterFrom: Date?
     ) {
+        self.destinationAccountId = destinationAccountId
+        self.autoRegisterFrom = autoRegisterFrom
         self.id = id
         self.concept = concept
         self.amount = amount
@@ -403,6 +407,8 @@ enum DataExportService {
         let accountId: UUID?
         let categoryId: UUID?
         let debtId: UUID?
+        let destinationAccountId: UUID?
+        let autoRegisterFrom: Date?
     }
 
     private struct RawBudgetItem: Sendable {
@@ -620,7 +626,9 @@ enum DataExportService {
                     updatedAt: $0.updatedAt,
                     accountId: $0.account?.id,
                     categoryId: $0.category?.id,
-                    debtId: $0.debtId
+                    debtId: $0.debtId,
+                    destinationAccountId: $0.destinationAccount?.id,
+                    autoRegisterFrom: $0.autoRegisterFrom
                 )
             },
             budgets: snapshot.budgets.map {
@@ -745,6 +753,8 @@ enum DataExportService {
             hasher.combine(recurring.accountId)
             hasher.combine(recurring.categoryId)
             hasher.combine(recurring.debtId)
+            hasher.combine(recurring.destinationAccountId)
+            hasher.combine(recurring.autoRegisterFrom)
         }
 
         let budgets = raw.budgets.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -831,7 +841,7 @@ enum DataExportService {
 
     private nonisolated static func makeExportData(from raw: RawExportSnapshot) -> ExportData {
         ExportData(
-            version: 9,
+            version: 10,
             exportDate: Date(),
             banks: raw.banks.sorted { $0.id.uuidString < $1.id.uuidString }.map {
                 BankDTO(id: $0.id, name: $0.name, icon: $0.icon, color: $0.color, createdAt: $0.createdAt)
@@ -906,7 +916,9 @@ enum DataExportService {
                     updatedAt: $0.updatedAt,
                     accountId: $0.accountId,
                     categoryId: $0.categoryId,
-                    debtId: $0.debtId
+                    debtId: $0.debtId,
+                    destinationAccountId: $0.destinationAccountId,
+                    autoRegisterFrom: $0.autoRegisterFrom
                 )
             },
             budgets: raw.budgets.sorted { $0.id.uuidString < $1.id.uuidString }.map {
@@ -1190,10 +1202,13 @@ enum DataExportService {
             if let accountId = dto.accountId {
                 recurring.account = accountsByID[accountId]
             }
+            if let destinationAccountId = dto.destinationAccountId {
+                recurring.destinationAccount = accountsByID[destinationAccountId]
+            }
             if let categoryId = dto.categoryId {
                 recurring.category = categoriesByID[categoryId]
             }
-            if recurring.account?.isArchived == true {
+            if recurring.account?.isArchived == true || recurring.destinationAccount?.isArchived == true {
                 recurring.isActive = false
                 recurring.updatedAt = Date()
             }
@@ -1369,6 +1384,7 @@ enum DataExportService {
             var recurringImported = 0
             for recurring in importResult.recurringMovements where mode == .replace || !localRecurringIDs.contains(recurring.id) {
                 recurring.account = recurring.account.flatMap { accountsByID[$0.id] }
+                recurring.destinationAccount = recurring.destinationAccount.flatMap { accountsByID[$0.id] }
                 recurring.category = recurring.category.flatMap { categoriesByID[$0.id] }
                 modelContext.insert(recurring)
                 recurringImported += 1
@@ -1507,6 +1523,9 @@ enum DataExportService {
         for recurring in exportData.recurringMovements {
             if let accountID = recurring.accountId, !accountIDs.contains(accountID) {
                 throw ImportError.missingReference(entity: "recurrencia \(recurring.id.uuidString)", identifier: accountID, target: "cuenta")
+            }
+            if let destinationID = recurring.destinationAccountId, !accountIDs.contains(destinationID) {
+                throw ImportError.missingReference(entity: "recurrencia \(recurring.id.uuidString)", identifier: destinationID, target: "cuenta destino")
             }
             if let categoryID = recurring.categoryId, !categoryIDs.contains(categoryID) {
                 throw ImportError.missingReference(entity: "recurrencia \(recurring.id.uuidString)", identifier: categoryID, target: "categoría")

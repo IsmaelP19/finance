@@ -76,6 +76,14 @@ struct ContentView: View {
         }
     }
 
+    private var isPresentingBlockingContent: Bool {
+        persistenceCoordinator.isBusy
+            || showingSyncImportPrompt
+            || showingSyncErrorAlert
+            || showingCrashReportAlert
+            || quickExpenseSheet != nil
+    }
+
     private func tabContent(pendingRecurringCount: Int) -> some View {
         TabView(selection: $selectedTab) {
             ChartsView(onSelectBudgetCategoryMovements: { categoryID in
@@ -142,6 +150,8 @@ struct ContentView: View {
             openPendingCalendarDateIfNeeded()
         }
         .background(RecurringPaymentReminderSync())
+        .background(BalanceShortfallReminderSync())
+        .background(AutomaticTransferSync(isBlocked: isPresentingBlockingContent))
     }
 
     private func alertContent(pendingRecurringCount: Int) -> some View {
@@ -422,7 +432,9 @@ private struct ContentBadgeReader<Content: View>: View {
             for: recurringMovements,
             confirmedMovements: confirmedMovements,
             horizonDays: 5
-        ).count
+        )
+        .filter { !$0.isScheduledAutomatically }
+        .count
     }
 
     init(@ViewBuilder content: @escaping (Int) -> Content) {

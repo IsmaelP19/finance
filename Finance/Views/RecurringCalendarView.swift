@@ -317,7 +317,7 @@ struct RecurringCalendarView: View {
             }
         }
 
-        for rule in recurringMovements where rule.type != .transfer {
+        for rule in recurringMovements {
             index.skippedDatesByRuleID[rule.id] = Set(
                 rule.skippedOccurrenceDates.map { recurringCalendar.startOfDay(for: $0) }
             )
@@ -330,7 +330,7 @@ struct RecurringCalendarView: View {
 
     private var pausedRecurringMovements: [RecurringMovement] {
         recurringMovements.filter { recurring in
-            !recurring.isActive && recurring.endDate == nil && recurring.account?.isActive == true
+            !recurring.isActive && recurring.endDate == nil && recurring.hasActiveAccounts
         }
     }
 
@@ -349,7 +349,7 @@ struct RecurringCalendarView: View {
         let selectedWindowStart = recurringCalendar.date(byAdding: .month, value: -6, to: monthStart) ?? monthStart
         let selectedWindowEnd = recurringCalendar.date(byAdding: .month, value: 18, to: monthStart) ?? monthStart
 
-        let activeRules = recurringMovements.filter { $0.isActive && $0.type != .transfer && $0.account?.isActive == true }
+        let activeRules = recurringMovements.filter { $0.isActive && $0.hasActiveAccounts }
         let earliestRuleStart = activeRules
             .map { recurringCalendar.startOfDay(for: $0.startDate) }
             .min()
@@ -701,6 +701,11 @@ struct RecurringCalendarView: View {
                 resumeRecurrence(occurrence)
             }
         }
+        if occurrence.rule.type == .transfer {
+            Button(occurrence.rule.registersAutomatically ? "Confirmarla a mano" : "Anotarla automáticamente") {
+                toggleAutomaticTransfer(occurrence)
+            }
+        }
         Button("Finalizar recurrencia", role: .destructive) {
             endRecurrence(occurrence)
         }
@@ -729,10 +734,10 @@ struct RecurringCalendarView: View {
         let index = occurrenceIndexCache.index ?? RecurringOccurrenceIndex()
         var results: [RecurringCalendarOccurrence] = []
 
-        for rule in recurringMovements where rule.type != .transfer {
+        for rule in recurringMovements {
             var dueDateSet = Set<Date>()
 
-            if (rule.isActive && rule.account?.isActive == true) || rule.endDate != nil {
+            if (rule.isActive && rule.hasActiveAccounts) || rule.endDate != nil {
                 let scheduledDates = RecurringMovementService.dueDates(
                     of: rule,
                     in: interval,
@@ -913,6 +918,21 @@ struct RecurringCalendarView: View {
         } catch {
             modelContext.rollback()
             actionAlertMessage = "No se pudo reactivar la recurrencia: \(error.localizedDescription)"
+            showingActionAlert = true
+        }
+    }
+
+    private func toggleAutomaticTransfer(_ occurrence: RecurringCalendarOccurrence) {
+        do {
+            try AutomaticTransferService.setAutomatic(
+                !occurrence.rule.registersAutomatically,
+                for: occurrence.rule, from: occurrence.dueDate, in: modelContext
+            )
+            invalidateOccurrenceCache()
+            HapticFeedback.success()
+        } catch {
+            modelContext.rollback()
+            actionAlertMessage = "No se pudo cambiar la transferencia: \(error.localizedDescription)"
             showingActionAlert = true
         }
     }
@@ -1379,7 +1399,7 @@ private struct PausedRecurringCalendarRow: View {
             RecurringMovementRowContent(
                 type: recurring.type,
                 concept: recurring.concept,
-                detailLines: [recurring.account?.name ?? "Cuenta no disponible"],
+                detailLines: [recurring.accountsText],
                 amountText: amountText,
                 trailingPill: MovementTrailingPill(title: "Pausado", color: .orange),
                 dateText: recurring.startDate.asSpanishShortDate(),
@@ -1414,7 +1434,7 @@ private struct PausedRecurringMovementsSheet: View {
 
     private var pausedRecurringMovements: [RecurringMovement] {
         recurringMovements.filter { recurring in
-            !recurring.isActive && recurring.endDate == nil && recurring.account?.isActive == true
+            !recurring.isActive && recurring.endDate == nil && recurring.hasActiveAccounts
         }
     }
 
@@ -1651,8 +1671,8 @@ private struct RecurringCalendarRow: View {
         }
     }
 
-    private var accountText: String {
-        occurrence.rule.account?.name ?? "Cuenta no disponible"
+    private var pillTitle: String {
+        status == .pending && occurrence.rule.registersAutomatically ? "Automática" : status.title
     }
 
     var body: some View {
@@ -1678,9 +1698,9 @@ private struct RecurringCalendarRow: View {
             type: occurrence.rule.type,
             concept: occurrence.rule.concept,
             badges: badges,
-            detailLines: [accountText],
+            detailLines: [occurrence.rule.accountsText],
             amountText: amountText,
-            trailingPill: MovementTrailingPill(title: status.title, color: status.color),
+            trailingPill: MovementTrailingPill(title: pillTitle, color: status.color),
             dateText: occurrence.dueDate.asSpanishShortDate(),
             style: .movementListCard
         )

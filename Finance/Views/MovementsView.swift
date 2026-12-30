@@ -404,6 +404,7 @@ struct MovementsView: View {
 
         return allPending.filter { pending in
             pending.rule.account?.id == selectedAccountFilterID
+                || pending.rule.destinationAccount?.id == selectedAccountFilterID
         }
     }
 
@@ -651,6 +652,9 @@ struct MovementsView: View {
                     reloadMovements()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: AutomaticTransferSync.didChangeMovements)) { _ in
+                if hasAppeared { reloadMovements(refreshAvailableYears: true) }
+            }
             .onChange(of: accounts.map(\.isArchived)) { _, _ in
                 clearArchivedAccountFilterIfNeeded()
                 refreshArchivedAccountMovementSnapshots()
@@ -802,6 +806,11 @@ struct MovementsView: View {
                 if pending.rule.isActive && pending.rule.endDate == nil {
                     Button("Pausar recurrencia") {
                         pausePendingRecurring(pending)
+                    }
+                }
+                if pending.rule.type == .transfer {
+                    Button(pending.rule.registersAutomatically ? "Confirmarla a mano" : "Anotarla automáticamente") {
+                        toggleAutomaticTransfer(pending)
                     }
                 }
                 Button("Finalizar recurrencia", role: .destructive) {
@@ -1020,6 +1029,7 @@ struct MovementsView: View {
 
                     account.updatedAt = Date()
                 }
+                RecurringMovementService.skipAutomaticOccurrence(of: movement, rules: recurringMovements)
                 modelContext.delete(movement)
             }
             do {
@@ -1735,6 +1745,19 @@ struct MovementsView: View {
         } catch {
             modelContext.rollback()
             pendingAlertMessage = "No se pudo pausar la recurrencia: \(error.localizedDescription)"
+            showingPendingAlert = true
+        }
+    }
+
+    private func toggleAutomaticTransfer(_ pending: PendingRecurringMovement) {
+        do {
+            try AutomaticTransferService.setAutomatic(
+                !pending.rule.registersAutomatically, for: pending.rule, from: pending.dueDate, in: modelContext
+            )
+            HapticFeedback.success()
+        } catch {
+            modelContext.rollback()
+            pendingAlertMessage = "No se pudo cambiar la transferencia: \(error.localizedDescription)"
             showingPendingAlert = true
         }
     }
@@ -2501,11 +2524,8 @@ private struct PendingRecurringMovementRowView: View {
         }
     }
 
-    private var accountName: String {
-        pending.rule.account?.name ?? "Cuenta no disponible"
-    }
-
     private var statusTitle: String {
+        if pending.isScheduledAutomatically { return "Automática" }
         switch pending.status {
         case .overdue:
             return "Vencido"
@@ -2539,7 +2559,7 @@ private struct PendingRecurringMovementRowView: View {
             type: pending.rule.type,
             concept: pending.rule.concept,
             badges: badges,
-            detailLines: [accountName],
+            detailLines: [pending.rule.accountsText],
             amountText: amountText,
             trailingPill: MovementTrailingPill(title: statusTitle, color: statusColor),
             dateText: pending.dueDate.asSpanishShortDate(),

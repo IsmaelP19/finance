@@ -53,6 +53,7 @@ struct AddMovementView: View {
     @State private var recurringStartDate: Date = Date()
     @State private var recurringHasEndDate = false
     @State private var recurringEndDate: Date = Date()
+    @State private var registersTransferAutomatically = false
     @State private var recurringEditScope: RecurringMovementEditScope = .occurrenceOnly
     @State private var isSharedExpense = false
     @State private var personalAmountText: String = ""
@@ -250,7 +251,7 @@ struct AddMovementView: View {
     }
 
     private var allowsRecurringConfiguration: Bool {
-        movementType != .transfer && !isLinkedReimbursementContext
+        !isLinkedReimbursementContext
     }
 
     private var isMovementTypeLocked: Bool {
@@ -658,6 +659,8 @@ struct AddMovementView: View {
                                             )
                                         }
 
+                                        automaticTransferToggle
+
                                         Text("La plantilla se actualizará desde la ocurrencia programada del \(recurringStartDate.asSpanishShortDate()). Los movimientos anteriores conservarán sus importes reales.")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -684,7 +687,7 @@ struct AddMovementView: View {
                                     }
 
                                     DatePicker(
-                                        "Primer cobro/pago",
+                                        movementType == .transfer ? "Primera transferencia" : "Primer cobro/pago",
                                         selection: $recurringStartDate,
                                         displayedComponents: .date
                                     )
@@ -700,7 +703,9 @@ struct AddMovementView: View {
                                         )
                                     }
 
-                                    Text("Se guardará como pendiente recurrente. No afectará al saldo hasta confirmar el cobro/pago.")
+                                    automaticTransferToggle
+
+                                    Text(recurringExplanation)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -708,7 +713,7 @@ struct AddMovementView: View {
                         }
                         .padding(.vertical, 4)
                     } header: {
-                        MovementEditorSectionHeader(title: "Recurrencia", systemImage: "repeat", subtitle: "Convierte pagos periódicos en pendientes", tint: .financeAccent)
+                        MovementEditorSectionHeader(title: "Recurrencia", systemImage: "repeat", subtitle: movementType == .transfer ? "Repite esta transferencia" : "Convierte pagos periódicos en pendientes", tint: .financeAccent)
                     }
                     .movementEditorDetailSection()
                 }
@@ -798,7 +803,6 @@ struct AddMovementView: View {
                 if newValue == .transfer {
                     selectedCategory = nil
                     categorySearchText = ""
-                    isRecurring = false
                     isSharedExpense = false
                     personalAmountText = ""
                     personalAmountExpression = ""
@@ -909,6 +913,7 @@ struct AddMovementView: View {
 
             if let recurring = linkedRecurringRule(for: movementToEdit) {
                 isRecurring = recurring.isActive
+                registersTransferAutomatically = recurring.registersAutomatically
                 recurringEditScope = .occurrenceOnly
                 recurringFrequency = recurring.frequency
                 recurringStartDate = recurringCalendar.startOfDay(
@@ -1324,9 +1329,11 @@ struct AddMovementView: View {
                 startDate: recurringConfiguration.startDate,
                 endDate: recurringConfiguration.endDate,
                 account: selectedAccount,
-                category: selectedCategory,
+                destinationAccount: movementType == .transfer ? selectedDestinationAccount : nil,
+                category: movementType == .transfer ? nil : selectedCategory,
                 notes: notes,
-                isActive: true
+                isActive: true,
+                autoRegisterFrom: automaticRegistrationStart(recurringConfiguration.startDate)
             )
 
             recordSaveDiagnostic("insert_recurring_before", accountID: selectedAccount.id, categoryID: selectedCategory?.id, reimbursementForID: reimbursementForID)
@@ -1396,7 +1403,12 @@ struct AddMovementView: View {
                         : recurringCalendar.component(.day, from: boundaryDate)
                     targetRule.endDate = recurringConfiguration.endDate
                     targetRule.account = selectedAccount
-                    targetRule.category = selectedCategory
+                    targetRule.destinationAccount = movementType == .transfer ? selectedDestinationAccount : nil
+                    targetRule.category = movementType == .transfer ? nil : selectedCategory
+                    // Al activarlo ahora no se anotan de golpe las fechas ya pasadas.
+                    targetRule.autoRegisterFrom = automaticRegistrationStart(
+                        recurring.autoRegisterFrom ?? recurringCalendar.startOfDay(for: Date())
+                    )
                     targetRule.notes = notes
                     targetRule.isActive = true
                     targetRule.updatedAt = Date()
@@ -1418,9 +1430,11 @@ struct AddMovementView: View {
                         startDate: recurringConfiguration.startDate,
                         endDate: recurringConfiguration.endDate,
                         account: selectedAccount,
-                        category: selectedCategory,
+                        destinationAccount: movementType == .transfer ? selectedDestinationAccount : nil,
+                        category: movementType == .transfer ? nil : selectedCategory,
                         notes: notes,
-                        isActive: true
+                        isActive: true,
+                        autoRegisterFrom: automaticRegistrationStart(recurringConfiguration.startDate)
                     )
                     modelContext.insert(recurring)
                     movementToEdit.recurringRuleId = recurring.id
@@ -1472,6 +1486,32 @@ struct AddMovementView: View {
             reevaluateBudgetsAfterSave: movementType == .expense || editedMovementWasExpense,
             budgetMovementToAppendAfterSave: movementForBudgetReevaluation
         )
+    }
+
+    @ViewBuilder
+    private var automaticTransferToggle: some View {
+        if movementType == .transfer {
+            Toggle("Anotarla automáticamente", isOn: $registersTransferAutomatically)
+                .tint(movementTint)
+        }
+    }
+
+    private var recurringExplanation: String {
+        guard movementType == .transfer else {
+            return "Se guardará como pendiente recurrente. No afectará al saldo hasta confirmar el cobro/pago."
+        }
+        guard registersTransferAutomatically else {
+            return "Se guardará como pendiente. No moverá el saldo de las cuentas hasta que la confirmes."
+        }
+        let base = "Al llegar el día se anotará cuando abras la app y moverá el saldo de las dos cuentas. Finance no mueve dinero: prográmala también en tu banco."
+        guard recurringCalendar.startOfDay(for: recurringStartDate) < recurringCalendar.startOfDay(for: Date()) else {
+            return base
+        }
+        return base + " También se anotarán las que ya han pasado desde la fecha elegida."
+    }
+
+    private func automaticRegistrationStart(_ date: Date) -> Date? {
+        movementType == .transfer && registersTransferAutomatically ? date : nil
     }
 
     private func saveContextAndDismiss(
