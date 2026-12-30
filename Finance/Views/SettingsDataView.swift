@@ -10,6 +10,13 @@ import UniformTypeIdentifiers
 /// Copias de seguridad, importación y borrado. Los importadores, alertas y tareas
 /// viven aquí para que sigan en pantalla mientras se usan.
 struct SettingsDataView: View {
+    /// La hoja recibe su contenido con `item`. Con `isPresented` y el dato aparte, la primera vez
+    /// se abría con el valor antiguo: «No hay copias locales» aunque las hubiera.
+    private struct SheetContent<Value>: Identifiable {
+        let id = UUID()
+        let value: Value
+    }
+
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var persistenceCoordinator = PersistenceOperationCoordinator.shared
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
@@ -17,20 +24,18 @@ struct SettingsDataView: View {
     @AppStorage(AutoBackupService.hourStorageKey) private var autoBackupHour = 0
     @AppStorage(AutoBackupService.minuteStorageKey) private var autoBackupMinute = 0
 
-    @State private var showingExportSheet = false
     @State private var showingImportPicker = false
     @State private var showingSyncFolderPicker = false
     @State private var showingImportModeDialog = false
     @State private var showingSyncImportConfirmation = false
-    @State private var showingLocalBackups = false
-    @State private var localBackups: [LocalRepairBackupService.BackupInfo] = []
+    @State private var localBackups: SheetContent<[LocalRepairBackupService.BackupInfo]>?
     @State private var pendingImportURL: URL?
     @State private var showingDeleteAllConfirmation = false
     @State private var showingHistoricalRepairConfirmation = false
     @State private var syncFolderName: String?
     @State private var historicalMovementCount = 0
     @State private var deleteCounts: DataExportService.ImportCounts?
-    @State private var exportedFileURL: URL?
+    @State private var exportedFile: SheetContent<URL>?
     @State private var operationTask: Task<Void, Never>?
     @State private var showingAlert = false
     @State private var alertTitle = ""
@@ -58,13 +63,11 @@ struct SettingsDataView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingExportSheet) {
-            if let url = exportedFileURL {
-                ShareSheet(activityItems: [url])
-            }
+        .sheet(item: $exportedFile) { file in
+            ShareSheet(activityItems: [file.value])
         }
-        .sheet(isPresented: $showingLocalBackups) {
-            LocalBackupRestoreView(backups: localBackups) { backup in
+        .sheet(item: $localBackups) { list in
+            LocalBackupRestoreView(backups: list.value) { backup in
                 restoreLocalBackup(backup)
             }
         }
@@ -255,8 +258,7 @@ struct SettingsDataView: View {
                 let snapshot = try DataExportService.fetchSnapshot(in: modelContext)
                 let url = try await DataExportService.exportDataAsync(snapshot: snapshot)
                 guard !Task.isCancelled else { return }
-                exportedFileURL = url
-                showingExportSheet = true
+                exportedFile = SheetContent(value: url)
             } catch {
                 if !Task.isCancelled {
                     showError("Error al exportar: \(error.localizedDescription)")
@@ -357,8 +359,7 @@ struct SettingsDataView: View {
 
     private func showLocalBackups() {
         do {
-            localBackups = try LocalRepairBackupService.availableBackups()
-            showingLocalBackups = true
+            localBackups = SheetContent(value: try LocalRepairBackupService.availableBackups())
         } catch {
             showError("No se pudieron cargar las copias de seguridad locales: \(error.localizedDescription)")
         }
@@ -436,7 +437,7 @@ struct SettingsDataView: View {
     }
 
     private func restoreLocalBackup(_ backup: LocalRepairBackupService.BackupInfo) {
-        showingLocalBackups = false
+        localBackups = nil
         startPersistenceOperation(.restore) { @MainActor in
             do {
                 let importResult = try await DataExportService.importDataAsync(from: backup.url)

@@ -372,7 +372,8 @@ struct MovementsView: View {
         List {
             if !activeAccounts.isEmpty {
                 filtersHeader
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(.top, 4)
+                    .listRowInsets(.bottom, 8)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
@@ -381,7 +382,8 @@ struct MovementsView: View {
                 UncategorizedExpensesAttentionBanner(count: uncategorizedExpenses.count) {
                     reloadMovements()
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                .listRowInsets(.top, 4)
+                .listRowInsets(.bottom, 8)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
@@ -657,7 +659,7 @@ struct MovementsView: View {
             ) {
                 withAnimation { isPendingRecurringExpanded.toggle() }
             }
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            .listRowInsets(.vertical, 4)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
@@ -705,7 +707,7 @@ struct MovementsView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Permite confirmarlo, cambiar el importe u omitirlo")
         .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+        .listRowInsets(.vertical, 10)
         .contextMenu {
             Button("Confirmar", systemImage: "checkmark") {
                 confirmPendingRecurringImmediately(pending)
@@ -795,7 +797,7 @@ struct MovementsView: View {
             removal: .opacity
         ))
         .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+        .listRowInsets(.vertical, 10)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -840,7 +842,8 @@ struct MovementsView: View {
             ProgressView()
             Spacer()
         }
-        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 14, trailing: 16))
+        .listRowInsets(.top, 10)
+        .listRowInsets(.bottom, 14)
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .onAppear {

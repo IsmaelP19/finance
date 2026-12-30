@@ -20,14 +20,14 @@ SCREENSHOT_FILES = (
     "home.png",
     "movements.png",
     "investments.png",
-    "wrapped-september.png",
+    "monthly-summary.png",
 )
 APP_DESCRIPTION = "\n\n".join(
     [
         "Gestiona tus finanzas personales desde el iPhone con registro manual y datos locales, sin conectar tus cuentas bancarias.",
         "CUENTAS Y MOVIMIENTOS\nOrganiza bancos y cuentas, registra ingresos, gastos y transferencias, y consulta tus movimientos con filtros y búsqueda. Controla gastos compartidos y reembolsos pendientes.",
         "PRESUPUESTOS Y RECURRENTES\nDistribuye tu presupuesto mensual por categorías y recibe alertas locales. Planifica ingresos y gastos recurrentes en el calendario y confirma cada ocurrencia para actualizar el saldo.",
-        "ESTADÍSTICAS E INVERSIONES\nConsulta gráficos, comparativas entre periodos y tu resumen mensual Wrapped. Registra manualmente el importe invertido y el valor de mercado para seguir la evolución de tus inversiones.",
+        "ESTADÍSTICAS E INVERSIONES\nConsulta gráficos, comparativas entre periodos y tu resumen mensual. Registra manualmente el importe invertido y el valor de mercado para seguir la evolución de tus inversiones.",
         "COPIAS Y ACCESO RÁPIDO\nExporta e importa tus datos en JSON y configura copias opcionales en iCloud Drive. Añade gastos desde el widget o mediante Atajos y Siri.",
         "PRIVACIDAD\nLos datos se guardan en el dispositivo mediante SwiftData. Finance no usa un backend propio ni analítica externa; tú decides cuándo exportar datos o utilizar iCloud Drive.",
     ]
@@ -52,6 +52,41 @@ def info_from_ipa(ipa: Path) -> tuple[dict, dict]:
     return app_info, widget_info
 
 
+def version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def read_changelog(path: Path) -> dict[str, list[str]]:
+    """Cambios por versión: secciones «## 1.2.3» con líneas «- …»."""
+    changes: dict[str, list[str]] = {}
+    current = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            if not re.fullmatch(r"\d+\.\d+\.\d+", current):
+                raise ValueError(f"Versión no válida en {path.name}: {current}")
+            if current in changes:
+                raise ValueError(f"Versión repetida en {path.name}: {current}")
+            changes[current] = []
+        elif current and line.startswith("- "):
+            changes[current].append(line[2:].strip())
+    return changes
+
+
+def changes_between(
+    changes: dict[str, list[str]], version: str, older: str | None
+) -> list[str]:
+    """Cambios de una versión publicada, con los de las intermedias que no se publicaron."""
+    included = [
+        key
+        for key in changes
+        if version_key(key) <= version_key(version)
+        and (version_key(key) > version_key(older) if older else key == version)
+    ]
+    included.sort(key=version_key, reverse=True)
+    return [change for key in included for change in changes[key]]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ipa", type=Path, required=True)
@@ -59,6 +94,8 @@ def main() -> int:
     parser.add_argument("--download-url", type=https_url, required=True)
     parser.add_argument("--icon-url", type=https_url, required=True)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--changelog", type=Path, required=True)
+    parser.add_argument("--notes-output", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
@@ -108,7 +145,6 @@ def main() -> int:
             "date": datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
                 "+00:00", "Z"
             ),
-            "localizedDescription": f"Finance {version}. Instalación o actualización mediante SideStore. Consulta las funciones y las instrucciones de uso en el repositorio del proyecto.",
             "downloadURL": args.download_url,
             "size": args.ipa.stat().st_size,
         }
@@ -126,13 +162,30 @@ def main() -> int:
                 break
 
         versions = [version_entry, *previous_versions]
-        for entry in versions:
-            if entry.get("localizedDescription") == (
-                f"Finance {entry['version']} ({entry.get('buildVersion')})"
-            ):
-                entry["localizedDescription"] = (
-                    f"Finance {entry['version']}. Instalación mediante SideStore."
-                )
+        # También las ya publicadas: corregir el CHANGELOG corrige el historial.
+        changelog = read_changelog(args.changelog)
+        for index, entry in enumerate(versions):
+            older = next(
+                (
+                    item["version"]
+                    for item in versions[index + 1 :]
+                    if version_key(item["version"]) < version_key(entry["version"])
+                ),
+                None,
+            )
+            changes = changes_between(changelog, entry["version"], older)
+            entry["localizedDescription"] = (
+                "\n".join(f"• {change}" for change in changes)
+                or "Sin detalle de cambios para esta versión."
+            )
+            if index == 0:
+                if not changes:
+                    print(f"::warning::Falta {version} en {args.changelog.name}")
+                if args.notes_output:
+                    notes = "\n".join(f"- {change}" for change in changes)
+                    args.notes_output.write_text(
+                        (notes or entry["localizedDescription"]) + "\n", encoding="utf-8"
+                    )
         source = {
             "name": "Finance",
             "identifier": SOURCE_ID,
@@ -161,6 +214,7 @@ def main() -> int:
                     ],
                     "version": version,
                     "versionDate": version_entry["date"],
+                    "versionDescription": version_entry["localizedDescription"],
                     "downloadURL": args.download_url,
                     "size": version_entry["size"],
                     "versions": versions,

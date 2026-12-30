@@ -20,7 +20,7 @@ App personal de iPhone en español. Mínimo iOS 26. La pantalla debe poder leers
 | Tarjeta suelta | `.financeGlassCard()`: superficie lisa, radio 20, sin borde, sombra ni degradado |
 
 - Mismo fondo en todas las pantallas y hojas: `financeGlassPageBackground()` (los contenedores de lista ya lo ponen).
-- Márgenes laterales 16. Entre bloques 24. Dentro de un bloque 12.
+- Márgenes laterales: los del sistema (`.financePageMargins()`; en listas, no fijar `leading`/`trailing`). Son 16 o, en los iPhone grandes, 20: un valor fijo descuadra el título. Entre bloques 24. Dentro de un bloque 12.
 - Radios: 20 tarjeta, 12 control o icono. No añadir otros.
 - Los mosaicos de métricas (rejillas de cajitas) no se usan: van en filas «etiqueta … valor». **Única excepción:** la rentabilidad de inversiones (`InvestmentPerformanceGrid`), con ganancia en verde y pérdida en rojo. Actualizar una inversión va en la barra flotante `InvestmentUpdateBar`.
 

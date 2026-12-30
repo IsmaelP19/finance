@@ -223,11 +223,12 @@ private struct FinanceGlassFormSectionModifier: ViewModifier {
 }
 
 private struct FinanceGlassClearListRowModifier: ViewModifier {
-    let insets: EdgeInsets
+    let vertical: CGFloat
 
     func body(content: Content) -> some View {
+        // Los lados usan el margen del sistema: 16 o, en los iPhone grandes, 20.
         content
-            .listRowInsets(insets)
+            .listRowInsets(.vertical, vertical)
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
     }
@@ -300,6 +301,17 @@ struct CurrencySymbolLabel: View {
     }
 }
 
+/// Mismo margen lateral que el título de la barra: 16 o, en los iPhone anchos, 20.
+private struct FinancePageMarginsModifier: ViewModifier {
+    @State private var isWide = false
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, isWide ? 20 : 16)
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 414 } action: { isWide = $0 }
+    }
+}
+
 private struct FinanceGlassCardModifier: ViewModifier {
     let cornerRadius: CGFloat
 
@@ -323,8 +335,8 @@ extension View {
         modifier(FinanceGlassFormSectionModifier())
     }
 
-    func financeGlassClearListRow(insets: EdgeInsets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)) -> some View {
-        modifier(FinanceGlassClearListRowModifier(insets: insets))
+    func financeGlassClearListRow(vertical: CGFloat = 6) -> some View {
+        modifier(FinanceGlassClearListRowModifier(vertical: vertical))
     }
 
     func financeGlassCenteredEmptyListRow(
@@ -332,6 +344,10 @@ extension View {
         insets: EdgeInsets = EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
     ) -> some View {
         modifier(FinanceGlassCenteredEmptyListRowModifier(minHeight: minHeight, insets: insets))
+    }
+
+    func financePageMargins() -> some View {
+        modifier(FinancePageMarginsModifier())
     }
 
     func financeGlassPageBackground() -> some View {

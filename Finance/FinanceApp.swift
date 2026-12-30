@@ -234,7 +234,7 @@ private struct FinanceHomeSkeletonView: View {
                     skeletonBlock(rows: 3)
                     skeletonBlock(rows: 4)
                 }
-                .padding(.horizontal, 16)
+                .financePageMargins()
                 .padding(.top, 8)
                 .padding(.bottom, 28)
                 .shimmerSkeleton()

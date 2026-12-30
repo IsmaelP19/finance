@@ -4,7 +4,7 @@ Reglas del proyecto. La coordinación y la revisión final corresponden al agent
 
 ## App
 
-- Cambio funcional o visual → actualizar `AppVersion.current` (footer de Ajustes).
+- Cambio funcional o visual → actualizar `AppVersion.current` (footer de Ajustes) y añadir su sección en `CHANGELOG.md`: es lo que se lee en SideStore.
 - UI: seguir `DESIGN.md`. Si falta, preguntar; no inventar un sistema visual.
 - No usar `xcodebuild`.
 - Commit solo si el usuario lo pide. Si pide commit, hacer también `git push`.
