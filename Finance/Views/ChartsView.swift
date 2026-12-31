@@ -36,6 +36,8 @@ private struct ChartsDashboardData {
     let netWorth: DebtService.NetWorth
     let typeBalances: [TypeBalanceDatum]
     let bankBalances: [BankBalanceDatum]
+    /// Pagos de recurrentes y deudas: lo único del histórico que usan esas secciones.
+    let linkedMovements: [Movement]
     let latestWrappedMonth: WrappedMonth?
     let hasPendingWrapped: Bool
     let recoveredReimbursementAmountsByExpenseID: [UUID: Decimal]
@@ -98,9 +100,12 @@ struct ChartsView: View {
         }
 
         var pendingWithAmount: [(movement: Movement, amount: Decimal)] = []
-        pendingWithAmount.reserveCapacity(movements.count)
+        var linkedMovements: [Movement] = []
         for movement in movements {
-            guard movement.type == .expense, movement.isSharedExpense else { continue }
+            if movement.recurringRuleId != nil || movement.debtId != nil {
+                linkedMovements.append(movement)
+            }
+            guard movement.personalAmount != nil, movement.type == .expense, movement.isSharedExpense else { continue }
             let amount = movement.pendingReimbursementAmount(recoveredAmount: recovered[movement.id] ?? 0)
             guard amount > 0 else { continue }
             pendingWithAmount.append((movement, amount))
@@ -117,10 +122,11 @@ struct ChartsView: View {
                 accountsBalance: totalBalance,
                 debts: debts,
                 rules: recurringMovements,
-                movements: movements
+                movements: linkedMovements
             ),
             typeBalances: typeBalances,
             bankBalances: bankBalances,
+            linkedMovements: linkedMovements,
             latestWrappedMonth: latestWrappedMonth,
             hasPendingWrapped: latestWrappedMonth.map { !MonthlyWrappedService.hasSeen(month: $0) } ?? false,
             recoveredReimbursementAmountsByExpenseID: recovered,
@@ -157,13 +163,13 @@ struct ChartsView: View {
                         DebtsSection(
                             debts: debts,
                             rules: recurringMovements,
-                            movements: movements,
+                            movements: data.linkedMovements,
                             currencyCode: appCurrencyCode
                         )
 
                         SubscriptionsSection(
                             rules: recurringMovements,
-                            movements: movements,
+                            movements: data.linkedMovements,
                             currencyCode: appCurrencyCode
                         )
 

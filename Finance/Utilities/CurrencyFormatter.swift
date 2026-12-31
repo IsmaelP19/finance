@@ -7,22 +7,13 @@
 
 import Foundation
 
-private enum AppNumberFormatter {
-    static let decimal: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSeparator = "."
-        formatter.decimalSeparator = ","
-        formatter.groupingSize = 3
-        formatter.secondaryGroupingSize = 3
-        formatter.maximumFractionDigits = 2
-        formatter.minimumFractionDigits = 2
-        return formatter
-    }()
+/// Crear un `NumberFormatter` cuesta mucho más que usarlo. Se configuran una vez y no
+/// se modifican, así que pueden leerse desde cualquier hilo.
+private nonisolated enum AppNumberFormatter {
+    static let decimal = make(fractionDigits: 2)
+    static let integer = make(fractionDigits: 0)
 
-    static let integer: NumberFormatter = {
+    private static func make(fractionDigits: Int) -> NumberFormatter {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -31,10 +22,10 @@ private enum AppNumberFormatter {
         formatter.decimalSeparator = ","
         formatter.groupingSize = 3
         formatter.secondaryGroupingSize = 3
-        formatter.maximumFractionDigits = 0
-        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = fractionDigits
+        formatter.minimumFractionDigits = fractionDigits
         return formatter
-    }()
+    }
 
     static func currencySymbol(for code: String) -> String {
         AppCurrency.symbol(for: code)
@@ -73,17 +64,7 @@ extension Decimal {
     /// Formatea el valor para campos de edición (sin símbolo de moneda).
     /// Ejemplo: 13.20 -> "13,20" · 1000 -> "1.000,00"
     nonisolated func asEditableAmount() -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSeparator = "."
-        formatter.decimalSeparator = ","
-        formatter.groupingSize = 3
-        formatter.secondaryGroupingSize = 3
-        formatter.maximumFractionDigits = 2
-        formatter.minimumFractionDigits = 2
-        return formatter.string(from: self as NSDecimalNumber) ?? "0,00"
+        AppNumberFormatter.decimal.string(from: self as NSDecimalNumber) ?? "0,00"
     }
 
     /// Devuelve true si el valor es negativo.

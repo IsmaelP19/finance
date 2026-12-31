@@ -712,7 +712,13 @@ enum MonthlyWrappedService {
     }
 
     static func latestClosedMonth(from movements: [Movement], now: Date = Date()) -> WrappedMonth? {
-        closedMonths(from: movements, now: now).first
+        let currentMonthStart = startOfMonth(for: now)
+        guard let latest = movements.lazy.map(\.occurredAt).filter({ $0 < currentMonthStart }).max() else { return nil }
+        let calendar = Calendar.current
+        return WrappedMonth(
+            year: calendar.component(.year, from: latest),
+            month: calendar.component(.month, from: latest)
+        )
     }
 
     static func hasSeen(month: WrappedMonth) -> Bool {

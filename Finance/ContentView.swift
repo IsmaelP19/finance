@@ -86,48 +86,65 @@ struct ContentView: View {
 
     private func tabContent(pendingRecurringCount: Int) -> some View {
         TabView(selection: $selectedTab) {
-            ChartsView(onSelectBudgetCategoryMovements: { categoryID in
-                categoryMovementNavigationRequest = CategoryMovementNavigationRequest(
-                    categoryID: categoryID,
-                    scope: .currentMonthExpenses
+            StableTabContent {
+                ChartsView(onSelectBudgetCategoryMovements: { categoryID in
+                    categoryMovementNavigationRequest = CategoryMovementNavigationRequest(
+                        categoryID: categoryID,
+                        scope: .currentMonthExpenses
+                    )
+                    selectedTab = .movements
+                })
+            }
+            .equatable()
+            .tabItem {
+                Label("Inicio", systemImage: "house.fill")
+            }
+            .tag(FinanceTab.home)
+
+            StableTabContent(
+                inputs: [AnyHashable(selectedTab == .movements), AnyHashable(categoryMovementNavigationRequest?.id)]
+            ) {
+                MovementsView(
+                    categoryNavigationRequest: $categoryMovementNavigationRequest,
+                    isActiveTab: selectedTab == .movements
                 )
-                selectedTab = .movements
-            })
-                .tabItem {
-                    Label("Inicio", systemImage: "house.fill")
-                }
-                .tag(FinanceTab.home)
+            }
+            .equatable()
+            .tabItem {
+                Label("Movimientos", systemImage: "arrow.left.arrow.right.circle.fill")
+            }
+            .tag(FinanceTab.movements)
+            .badge(pendingRecurringCount > 0 ? Text("\(pendingRecurringCount)") : nil)
 
-            MovementsView(
-                categoryNavigationRequest: $categoryMovementNavigationRequest,
-                isActiveTab: selectedTab == .movements
-            )
-                .tabItem {
-                    Label("Movimientos", systemImage: "arrow.left.arrow.right.circle.fill")
-                }
-                .tag(FinanceTab.movements)
-                .badge(pendingRecurringCount > 0 ? Text("\(pendingRecurringCount)") : nil)
+            StableTabContent(inputs: [AnyHashable(calendarNavigationDate)]) {
+                RecurringCalendarView(navigationDate: $calendarNavigationDate)
+            }
+            .equatable()
+            .tabItem {
+                Label("Calendario", systemImage: "calendar")
+            }
+            .tag(FinanceTab.calendar)
 
-            RecurringCalendarView(navigationDate: $calendarNavigationDate)
-                .tabItem {
-                    Label("Calendario", systemImage: "calendar")
-                }
-                .tag(FinanceTab.calendar)
+            StableTabContent {
+                AccountListView()
+            }
+            .equatable()
+            .tabItem {
+                Label("Cuentas", systemImage: "building.columns")
+            }
+            .tag(FinanceTab.accounts)
 
-            AccountListView()
-                .tabItem {
-                    Label("Cuentas", systemImage: "building.columns")
-                }
-                .tag(FinanceTab.accounts)
-
-            SettingsView(onSelectCategoryMovements: { categoryID in
-                categoryMovementNavigationRequest = CategoryMovementNavigationRequest(categoryID: categoryID)
-                selectedTab = .movements
-            })
-                .tabItem {
-                    Label("Ajustes", systemImage: "gearshape.fill")
-                }
-                .tag(FinanceTab.settings)
+            StableTabContent {
+                SettingsView(onSelectCategoryMovements: { categoryID in
+                    categoryMovementNavigationRequest = CategoryMovementNavigationRequest(categoryID: categoryID)
+                    selectedTab = .movements
+                })
+            }
+            .equatable()
+            .tabItem {
+                Label("Ajustes", systemImage: "gearshape.fill")
+            }
+            .tag(FinanceTab.settings)
         }
         .tint(.financeAccent)
         .font(FinanceGlassTokens.Typography.appDefaultFont)
@@ -414,6 +431,22 @@ struct ContentView: View {
         }
 
         try? modelContext.save()
+    }
+}
+
+/// Evita que cambiar de pestaña, o cualquier otro cambio de la vista raíz, recalcule las
+/// cinco pantallas. Cada una sigue actualizándose sola cuando cambian sus propios datos.
+private struct StableTabContent<Content: View>: View, Equatable {
+    /// Lo que recibe de la vista raíz: solo se recalcula desde fuera si cambia.
+    var inputs: [AnyHashable] = []
+    @ViewBuilder let content: () -> Content
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.inputs == rhs.inputs
+    }
+
+    var body: some View {
+        content()
     }
 }
 

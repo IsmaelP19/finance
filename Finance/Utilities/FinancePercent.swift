@@ -47,13 +47,21 @@ enum FinancePercent {
         share == 0 && value > 0 ? "<1\u{00A0}%" : "\(share)\u{00A0}%"
     }
 
-    private static func number(_ value: Decimal, signed: Bool, maximumFractionDigits: Int) -> String {
+    private static var formatters: [Int: NumberFormatter] = [:]
+
+    private static func formatter(maximumFractionDigits: Int) -> NumberFormatter {
+        if let formatter = formatters[maximumFractionDigits] { return formatter }
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.locale = Locale(identifier: "es_ES")
         formatter.maximumFractionDigits = maximumFractionDigits
         formatter.roundingMode = .halfUp
-        let text = formatter.string(from: value as NSDecimalNumber) ?? "0"
+        formatters[maximumFractionDigits] = formatter
+        return formatter
+    }
+
+    private static func number(_ value: Decimal, signed: Bool, maximumFractionDigits: Int) -> String {
+        let text = formatter(maximumFractionDigits: maximumFractionDigits).string(from: value as NSDecimalNumber) ?? "0"
         // Evita «-0» y «+0» cuando el valor redondea a cero.
         if text == "-0" { return "0" }
         return signed && value > 0 && text != "0" ? "+\(text)" : text

@@ -48,6 +48,12 @@ enum SubscriptionService {
     static let minimumRaiseRate: Decimal = 0.05
     static let minimumRaiseAmount: Decimal = 0.5
 
+    private struct HistoryEntry {
+        let movement: Movement
+        let day: Date
+        let frequency: RecurringMovementFrequency
+    }
+
     private struct SeriesKey: Hashable {
         let concept: String
         let accountID: UUID?
@@ -100,9 +106,9 @@ enum SubscriptionService {
             by: { $0.recurringRuleId ?? UUID() }
         )
         // Al cambiar de precio una regla se divide en dos: el historial une todas.
-        let rulesBySeries = Dictionary(grouping: rules.filter { $0.type == .expense }, by: SeriesKey.init)
+        let rulesBySeries = Dictionary(grouping: rules.filter { $0.type == .expense }, by: { SeriesKey($0) })
 
-        return Dictionary(grouping: marked, by: SeriesKey.init).compactMap { key, group -> Subscription? in
+        return Dictionary(grouping: marked, by: { SeriesKey($0) }).compactMap { key, group -> Subscription? in
             let upcoming = group.compactMap { rule -> (rule: RecurringMovement, date: Date)? in
                 let confirmed = (movementsByRule[rule.id] ?? []).map { scheduledDay(of: $0, calendar: calendar) }
                 return nextDate(of: rule, confirmed: Set(confirmed), now: now, calendar: calendar).map { (rule, $0) }
@@ -115,9 +121,13 @@ enum SubscriptionService {
             guard let main = upcoming.first else { return nil }
 
             let history = (rulesBySeries[key] ?? [])
-                .flatMap { rule in (movementsByRule[rule.id] ?? []).map { (movement: $0, frequency: rule.frequency) } }
-                .sorted { scheduledDay(of: $0.movement, calendar: calendar) < scheduledDay(of: $1.movement, calendar: calendar) }
-            let payments = payments(in: history, calendar: calendar)
+                .flatMap { rule in
+                    (movementsByRule[rule.id] ?? []).map {
+                        HistoryEntry(movement: $0, day: scheduledDay(of: $0, calendar: calendar), frequency: rule.frequency)
+                    }
+                }
+                .sorted { $0.day < $1.day }
+            let payments = payments(in: history)
             let yearAgo = calendar.date(byAdding: .year, value: -1, to: now) ?? now
             return Subscription(
                 id: main.rule.id,
@@ -156,10 +166,7 @@ enum SubscriptionService {
         return shared.amount == amount ? own : amount * own / shared.amount
     }
 
-    private static func payments(
-        in history: [(movement: Movement, frequency: RecurringMovementFrequency)],
-        calendar: Calendar
-    ) -> [Subscription.Payment] {
+    private static func payments(in history: [HistoryEntry]) -> [Subscription.Payment] {
         history.indices.map { index in
             let current = history[index]
             var raisedFrom: Decimal?
@@ -173,7 +180,7 @@ enum SubscriptionService {
             }
             return Subscription.Payment(
                 id: current.movement.id,
-                date: scheduledDay(of: current.movement, calendar: calendar),
+                date: current.day,
                 amount: current.movement.amount,
                 raisedFrom: raisedFrom
             )
@@ -189,11 +196,16 @@ enum SubscriptionService {
         calendar: Calendar
     ) -> Date? {
         let today = calendar.startOfDay(for: now)
-        guard let end = calendar.date(byAdding: .year, value: 3, to: today) else { return nil }
         let skipped = Set(rule.skippedOccurrenceDates.map { calendar.startOfDay(for: $0) })
-        return RecurringMovementService.dueDates(
-            of: rule, in: DateInterval(start: today, end: end), calendar: calendar
-        ).first { !confirmed.contains($0) && !skipped.contains($0) }
+        // Casi siempre está en los dos meses siguientes: solo si no, se busca más lejos.
+        for months in [2, 36] {
+            guard let end = calendar.date(byAdding: .month, value: months, to: today) else { return nil }
+            let next = RecurringMovementService.dueDates(
+                of: rule, in: DateInterval(start: today, end: end), calendar: calendar
+            ).first { !confirmed.contains($0) && !skipped.contains($0) }
+            if let next { return next }
+        }
+        return nil
     }
 
     private static func scheduledDay(of movement: Movement, calendar: Calendar) -> Date {

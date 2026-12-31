@@ -76,7 +76,8 @@ El `Menu` nativo deja la etiqueta desincronizada al hacer scroll después de ele
 - Hoja que solo pide un importe → se abre con el teclado puesto.
 - `confirmationDialog` va en el botón que lo abre, no en la pantalla: iOS dibuja el globo donde está puesto.
 - Títulos de hoja cortos que no se corten.
-- Buscador siempre visible → título `.inline`. Con título grande, iOS lo coloca bajo los botones al abrir la pestaña.
+- El buscador de una lista está oculto y aparece al deslizar hacia abajo: título grande y `displayMode: .automatic`. Con título `.inline`, iOS lo deja a medio plegar.
+- Opciones que se entienden solas (gasto, ingreso, transferencia) no llevan texto explicativo.
 - Lista agrupada: iOS recorta las esquinas de cada fila aunque su fondo sea transparente. Texto sin tarjeta → en la cabecera de la sección, o con 16 pt de margen lateral.
 - Una acción principal por pantalla. Borrar va al final, separado del resto.
 

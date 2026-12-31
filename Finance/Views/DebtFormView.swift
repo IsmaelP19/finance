@@ -404,8 +404,8 @@ struct DebtFormView: View {
         finalPaymentDate = debt.finalPaymentDate
         initialAmountText = debt.initialAmount?.asEditableAmount() ?? ""
         totalInstallmentsText = debt.totalInstallments.map(String.init) ?? ""
-        equivalentRateText = debt.annualEquivalentRate.map(DebtRateText.format) ?? ""
-        feeText = debt.earlyRepaymentFeeRate.map(DebtRateText.format) ?? ""
+        equivalentRateText = debt.annualEquivalentRate.map { DebtRateText.format($0) } ?? ""
+        feeText = debt.earlyRepaymentFeeRate.map { DebtRateText.format($0) } ?? ""
         assetValueText = debt.assetValue?.asEditableAmount() ?? ""
         notes = debt.notes
         paymentChoice = DebtService.activeRule(for: debt, in: rules).map { .rule($0.id) } ?? .none

@@ -135,12 +135,17 @@ enum MovementBalanceService {
         )
 
         for account in accounts {
-            if let finalBalance = reconstruction.finalBalances[account.id] {
+            if let finalBalance = reconstruction.finalBalances[account.id], account.balance != finalBalance {
                 account.balance = finalBalance
             }
         }
+        // Asignar el mismo valor también marca el movimiento como modificado, y al
+        // guardar se reescribiría el histórico entero.
         for movement in movements {
-            movement.resultingBalance = reconstruction.resultingBalances[movement.id]
+            let resultingBalance = reconstruction.resultingBalances[movement.id]
+            if movement.resultingBalance != resultingBalance {
+                movement.resultingBalance = resultingBalance
+            }
         }
 
         return reconstruction
