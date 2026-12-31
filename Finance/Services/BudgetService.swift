@@ -69,11 +69,15 @@ enum BudgetService {
     /// Gasto acumulado día a día de este mes y el habitual de los meses anteriores.
     static func pace(for budget: Budget, movements: [Movement], asOf date: Date = Date()) -> BudgetPace {
         let categoryIDs = Set(budget.items.compactMap { $0.category?.id })
+        let firstMonth = BudgetPace.firstMonth(asOf: date)
         let expenses = movements.compactMap { movement -> BudgetPace.Expense? in
-            guard movement.type == .expense,
+            // La fecha descarta casi todo el histórico sin leer su categoría.
+            let occurredAt = movement.occurredAt
+            guard occurredAt >= firstMonth, occurredAt <= date,
+                  movement.type == .expense,
                   let categoryID = movement.category?.id,
                   categoryIDs.contains(categoryID) else { return nil }
-            return BudgetPace.Expense(date: movement.occurredAt, amount: movement.statsExpenseAmount)
+            return BudgetPace.Expense(date: occurredAt, amount: movement.statsExpenseAmount)
         }
         return BudgetPace(expenses: expenses, asOf: date)
     }
@@ -283,52 +287,42 @@ enum BudgetService {
     ) -> SpendingAggregates {
         guard !categoryIDs.isEmpty else { return SpendingAggregates() }
 
-        let currentYear = calendar.component(.year, from: date)
-        let currentMonth = calendar.component(.month, from: date)
+        let currentMonthStart = calendar.dateInterval(of: .month, for: date)?.start ?? date
         let historicalWindows = includeHistorical
             ? makeHistoricalWindows(asOf: date, calendar: calendar)
             : []
-        let historicalWindowsByStart = Dictionary(
-            uniqueKeysWithValues: historicalWindows.map { ($0.monthStart, $0) }
-        )
+        let firstRelevantDate = historicalWindows.map(\.monthStart).min() ?? currentMonthStart
         var aggregates = SpendingAggregates()
         for window in historicalWindows {
             aggregates.historicalByMonth[window.monthStart] = HistoricalMonthAggregate()
         }
 
         for movement in movements {
-            guard movement.type == .expense,
+            // La fecha descarta casi todo el histórico sin leer su categoría.
+            let occurredAt = movement.occurredAt
+            guard occurredAt >= firstRelevantDate, occurredAt <= date,
+                  movement.type == .expense,
                   let categoryID = movement.category?.id,
                   categoryIDs.contains(categoryID) else {
                 continue
             }
 
-            if movement.occurredAt <= date,
-               calendar.component(.year, from: movement.occurredAt) == currentYear,
-               calendar.component(.month, from: movement.occurredAt) == currentMonth {
+            if occurredAt >= currentMonthStart {
                 aggregates.spentByCategory[categoryID, default: 0] += movement.statsExpenseAmount
                 aggregates.spendingDaysByCategory[categoryID, default: []].insert(
-                    calendar.startOfDay(for: movement.occurredAt)
+                    calendar.startOfDay(for: occurredAt)
                 )
-            }
-
-            guard includeHistorical,
-                  let movementMonthStart = calendar.date(
-                      from: calendar.dateComponents([.year, .month], from: movement.occurredAt)
-                  ),
-                  var monthAggregate = aggregates.historicalByMonth[movementMonthStart],
-                  let window = historicalWindowsByStart[movementMonthStart],
-                  movement.occurredAt >= window.monthStart,
-                  movement.occurredAt < window.nextMonthStart else {
                 continue
             }
 
-            monthAggregate.hadBudgetSpend = true
-            if window.firstProjectedDay <= window.daysInMonth,
-               movement.occurredAt >= window.firstProjectedDate {
-                monthAggregate.remainingWindowSpend += movement.statsExpenseAmount
+            guard let window = historicalWindows.first(where: {
+                occurredAt >= $0.monthStart && occurredAt < $0.nextMonthStart
+            }) else { continue }
+
+            aggregates.historicalByMonth[window.monthStart]?.hadBudgetSpend = true
+            if window.firstProjectedDay <= window.daysInMonth, occurredAt >= window.firstProjectedDate {
+                aggregates.historicalByMonth[window.monthStart]?.remainingWindowSpend += movement.statsExpenseAmount
             }
-            aggregates.historicalByMonth[movementMonthStart] = monthAggregate
         }
 
         return aggregates
@@ -435,12 +429,18 @@ struct BudgetPace: Equatable {
         return spent - usual[current.count - 1]
     }
 
+    /// Primer día del mes más antiguo que se compara.
+    static func firstMonth(asOf date: Date, calendar: Calendar = .current) -> Date {
+        let monthStart = calendar.dateInterval(of: .month, for: date)?.start ?? date
+        return calendar.date(byAdding: .month, value: -6, to: monthStart) ?? monthStart
+    }
+
     /// Usa los mismos seis meses que la previsión: solo los que tienen gasto del presupuesto.
     init(expenses: [Expense], asOf date: Date, calendar: Calendar = .current) {
         let daysInMonth = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
         let today = min(calendar.component(.day, from: date), daysInMonth)
         let monthStart = calendar.dateInterval(of: .month, for: date)?.start ?? date
-        let firstMonth = calendar.date(byAdding: .month, value: -6, to: monthStart) ?? monthStart
+        let firstMonth = Self.firstMonth(asOf: date, calendar: calendar)
 
         var currentDaily = Array(repeating: Decimal(0), count: daysInMonth)
         var previousDaily: [Date: [Decimal]] = [:]

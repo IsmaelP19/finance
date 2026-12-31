@@ -26,6 +26,8 @@ private enum RecurringMovementEditScope: String, CaseIterable, Identifiable {
 
 /// Formulario para crear movimientos (gasto o ingreso).
 struct AddMovementView: View {
+    private static let scannedExpenseConcept = "Gasto escaneado"
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
@@ -44,6 +46,9 @@ struct AddMovementView: View {
     @State private var amountExpression: String = ""
     @State private var concept: String = ""
     @State private var selectedCategory: MovementCategory?
+    /// La categoría la ha puesto la app por el concepto: cambia con él hasta que se elija otra.
+    @State private var isCategorySuggested = false
+    @State private var categoryHistories: [MovementType: ConceptCategoryHistory] = [:]
     @State private var isCreatingNewCategory = false
     @State private var occurredAt: Date = Date()
     @State private var notes: String = ""
@@ -315,7 +320,8 @@ struct AddMovementView: View {
             .onChange(of: movementType) { _, newValue in
                 if newValue == .transfer {
                     selectedCategory = nil
-                                        isSharedExpense = false
+                    isCategorySuggested = false
+                    isSharedExpense = false
                     personalAmountText = ""
                     personalAmountExpression = ""
                     if !allowsReimbursementLinkingInThisContext {
@@ -340,6 +346,10 @@ struct AddMovementView: View {
                         isReimbursementIncome = true
                     }
                 }
+                suggestCategory()
+            }
+            .onChange(of: concept) { _, _ in
+                suggestCategory()
             }
             .onChange(of: isSharedExpense) { _, enabled in
                 if !enabled {
@@ -375,15 +385,18 @@ struct AddMovementView: View {
                         excludingAccountID: selectedAccount?.id
                     )
                 case .category:
-                    MovementCategoryPickerSheet(selection: $selectedCategory) {
+                    MovementCategoryPickerSheet(selection: Binding(
+                        get: { selectedCategory },
+                        set: { chooseCategory($0) }
+                    )) {
                         isCreatingNewCategory = true
                     }
                 }
             }
             .sheet(isPresented: $isCreatingNewCategory) {
                 CategoryEditorSheet(onSaved: { category in
-                    selectedCategory = category
-                                    })
+                    chooseCategory(category)
+                })
             }
             .sheet(isPresented: $showingQuickReimbursementSheet) {
                 if let movementToEdit {
@@ -523,6 +536,36 @@ struct AddMovementView: View {
             }
         }
         .financeGlassFormSection()
+    }
+
+    private func chooseCategory(_ category: MovementCategory?) {
+        selectedCategory = category
+        isCategorySuggested = false
+    }
+
+    /// Un concepto ya usado trae su última categoría. Nunca sustituye a una elegida a mano.
+    private func suggestCategory() {
+        guard !isEditing, !isDuplicating, linkedReimbursementExpenseID == nil,
+              movementType != .transfer,
+              selectedCategory == nil || isCategorySuggested else { return }
+
+        let category = isPlaceholderConcept ? nil : categoryHistory(for: movementType).category(for: concept)
+        selectedCategory = category
+        isCategorySuggested = category != nil
+    }
+
+    /// El comercio no se conoce y el concepto es genérico: no dice nada de la categoría.
+    private var isPlaceholderConcept: Bool {
+        if let walletExpenseDraft, walletExpenseDraft.merchant == nil { return concept == walletExpenseDraft.suggestedConcept }
+        if let receiptScanDraft, receiptScanDraft.merchant == nil { return concept == Self.scannedExpenseConcept }
+        return false
+    }
+
+    private func categoryHistory(for type: MovementType) -> ConceptCategoryHistory {
+        if let history = categoryHistories[type] { return history }
+        let history = ConceptCategoryHistory(movements: movements, type: type)
+        categoryHistories[type] = history
+        return history
     }
 
     private var startsOnAmount: Bool {
@@ -808,7 +851,7 @@ struct AddMovementView: View {
             movementType = .expense
             amountText = receiptScanDraft.amount?.asEditableAmount() ?? ""
             amountExpression = ""
-            concept = receiptScanDraft.merchant ?? "Gasto escaneado"
+            concept = receiptScanDraft.merchant ?? Self.scannedExpenseConcept
             selectedAccount = nil
             selectedDestinationAccount = nil
             selectedCategory = nil

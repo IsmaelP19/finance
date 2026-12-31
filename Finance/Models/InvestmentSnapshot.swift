@@ -42,20 +42,22 @@ extension InvestmentSnapshot {
         from snapshots: [InvestmentSnapshot],
         calendar: Calendar = .current
     ) -> [InvestmentSnapshot] {
-        let snapshotsByDay = Dictionary(grouping: snapshots) {
-            calendar.startOfDay(for: $0.snapshotDate)
-        }
+        datedDailySnapshots(from: snapshots, calendar: calendar).map(\.snapshot)
+    }
 
-        return snapshotsByDay.values
-            .compactMap { daySnapshots in
-                daySnapshots.max { isEarlierMeasurement($0, than: $1) }
-            }
-            .sorted {
-                if $0.snapshotDate != $1.snapshotDate {
-                    return $0.snapshotDate < $1.snapshotDate
-                }
-                return $0.id.uuidString < $1.id.uuidString
-            }
+    /// Solo hay una medición por día, así que ordenar por día basta. Cada fecha se lee
+    /// una vez: leer un atributo de SwiftData en cada comparación es lo que más cuesta.
+    private static func datedDailySnapshots(
+        from snapshots: [InvestmentSnapshot],
+        calendar: Calendar
+    ) -> [(day: Date, snapshot: InvestmentSnapshot)] {
+        var latestByDay: [Date: InvestmentSnapshot] = [:]
+        for snapshot in snapshots {
+            let day = calendar.startOfDay(for: snapshot.snapshotDate)
+            if let current = latestByDay[day], !isEarlierMeasurement(current, than: snapshot) { continue }
+            latestByDay[day] = snapshot
+        }
+        return latestByDay.map { (day: $0.key, snapshot: $0.value) }.sorted { $0.day < $1.day }
     }
 
     /// Devuelve la última medición registrada para el día indicado.
@@ -103,10 +105,10 @@ extension InvestmentSnapshot {
         }
 
         let dailyByAccount = groupedByAccount.mapValues {
-            dailySnapshots(from: $0.map(\.1), calendar: calendar)
+            datedDailySnapshots(from: $0.map(\.1), calendar: calendar)
         }
         let dates = Set(dailyByAccount.values.flatMap { accountSnapshots in
-            accountSnapshots.map { calendar.startOfDay(for: $0.snapshotDate) }
+            accountSnapshots.map(\.day)
         }).sorted()
 
         var indices = Dictionary(uniqueKeysWithValues: dailyByAccount.keys.map { ($0, -1) })
@@ -116,13 +118,13 @@ extension InvestmentSnapshot {
             for (accountID, accountSnapshots) in dailyByAccount {
                 var index = indices[accountID] ?? -1
                 while index + 1 < accountSnapshots.count,
-                      calendar.startOfDay(for: accountSnapshots[index + 1].snapshotDate) <= date {
+                      accountSnapshots[index + 1].day <= date {
                     index += 1
                 }
                 indices[accountID] = index
 
                 if index >= 0 {
-                    latestByAccount[accountID] = accountSnapshots[index]
+                    latestByAccount[accountID] = accountSnapshots[index].snapshot
                 }
             }
 

@@ -112,13 +112,6 @@ private struct MovementDetailSelection: Identifiable {
     let movement: Movement
 }
 
-private struct MovementArchivedAccountSnapshot {
-    let movementID: UUID
-    let accountID: UUID?
-    let destinationAccountID: UUID?
-    let reimbursementForID: UUID?
-}
-
 private struct MovementDetailSnapshot: Equatable {
     let id: UUID
     let concept: String
@@ -176,7 +169,7 @@ private struct ReceiptScanPresentation: Identifiable {
 struct MovementsView: View {
     private static let movementPageSize = 20
     private static let movementFetchBatchSize = 120
-    private static let movementSummaryBatchSize = 60
+    private static let movementSummaryBatchSize = 200
     private static let dayFormatter = spanishFormatter("EEEE d 'de' MMMM")
     private static let dayWithYearFormatter = spanishFormatter("EEEE d 'de' MMMM 'de' yyyy")
 
@@ -239,7 +232,8 @@ struct MovementsView: View {
     @State private var reloadToken = UUID()
     @State private var movementDetailDismissContext: MovementDetailDismissContext?
     @State private var movementToDeleteAfterDetail: Movement?
-    @State private var archivedAccountMovementSnapshots: [MovementArchivedAccountSnapshot] = []
+    /// Gastos con reembolso que se pagaron desde una cuenta archivada.
+    @State private var archivedReimbursedExpenseIDs: Set<UUID> = []
     @State private var addMovementBaseline: MovementSheetBaseline?
     @State private var editMovementDismissContext: MovementDetailDismissContext?
     @State private var ignoredNavigationFilterSelection: MovementFilterSelection?
@@ -358,10 +352,6 @@ struct MovementsView: View {
         }
     }
 
-    private var archivedAccountIDs: Set<UUID> {
-        Set(accounts.filter(\.isArchived).map(\.id))
-    }
-
     var body: some View {
         NavigationStack {
             movementsList
@@ -402,18 +392,18 @@ struct MovementsView: View {
         }
         .financeGlassListContainer()
         .navigationTitle("Movimientos")
-        // Con título grande y buscador fijo, iOS lo coloca bajo los botones al abrir la pestaña.
-        .navigationBarTitleDisplayMode(.inline)
+        // El buscador aparece al deslizar hacia abajo. Con título `.inline`, iOS lo deja a medio plegar.
+        .navigationBarTitleDisplayMode(.large)
         .searchable(
             text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .always),
+            placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: "Buscar movimientos"
         )
         .onAppear {
             hasAppeared = true
             pruneCategorySelections()
             clearArchivedAccountFilterIfNeeded()
-            refreshArchivedAccountMovementSnapshots()
+            refreshArchivedReimbursedExpenses()
             if skipNextAppearReload {
                 skipNextAppearReload = false
             } else if let request = categoryNavigationRequest, isActiveTab {
@@ -455,7 +445,7 @@ struct MovementsView: View {
         }
         .onChange(of: accounts.map(\.isArchived)) { _, _ in
             clearArchivedAccountFilterIfNeeded()
-            refreshArchivedAccountMovementSnapshots()
+            refreshArchivedReimbursedExpenses()
             reloadMovements()
         }
         .onChange(of: categories.map(\.id)) { _, _ in
@@ -1166,10 +1156,11 @@ struct MovementsView: View {
     private func reconcileLoadedMovements(preferredVisibleCount: Int) {
         let targetVisibleCount = targetVisibleMovementCount(from: preferredVisibleCount)
         let existingIDs = Set(loadedMovements.map(\.id))
+        let searchQuery = MovementSearchQuery(searchText)
         pendingFilteredMovements.removeAll { existingIDs.contains($0.id) }
 
         let reconciledMovements = Array(
-            Dictionary(grouping: loadedMovements.filter { matchesActiveFilters($0) }, by: \.id)
+            Dictionary(grouping: loadedMovements.filter { matchesActiveFilters($0, searchQuery: searchQuery) }, by: \.id)
                 .values
                 .compactMap(\.first)
                 .sorted(by: movementSortsBefore)
@@ -1246,6 +1237,7 @@ struct MovementsView: View {
 
     @MainActor
     private func reloadMovementSummaryAndRecurringState(token: UUID, refreshAvailableYears: Bool) async {
+        let searchQuery = MovementSearchQuery(searchText)
         var computedSummary = MovementListSummary()
         var refreshedAvailableYears: [Int]?
 
@@ -1265,7 +1257,7 @@ struct MovementsView: View {
             while true {
                 if Task.isCancelled || token != reloadToken { return }
 
-                let batch = try fetchMovementsForSummaryBatch(
+                let batch = try fetchMovementBatch(
                     offset: summaryOffset,
                     limit: Self.movementSummaryBatchSize
                 )
@@ -1281,7 +1273,7 @@ struct MovementsView: View {
                 for movement in batch {
                     if Task.isCancelled || token != reloadToken { return }
 
-                    guard matchesActiveFilters(movement) else { continue }
+                    guard matchesActiveFilters(movement, searchQuery: searchQuery) else { continue }
                     computedSummary.movementCount += 1
 
                     switch movement.type {
@@ -1335,6 +1327,7 @@ struct MovementsView: View {
         defer { isLoadingMovementPage = false }
 
         let targetCount = loadedMovements.count + Self.movementPageSize
+        let searchQuery = MovementSearchQuery(searchText)
 
         while loadedMovements.count < targetCount {
             if !pendingFilteredMovements.isEmpty {
@@ -1359,7 +1352,7 @@ struct MovementsView: View {
             }
 
             let matches = batch.filter { movement in
-                matchesActiveFilters(movement)
+                matchesActiveFilters(movement, searchQuery: searchQuery)
             }
 
             let missing = targetCount - loadedMovements.count
@@ -1379,36 +1372,21 @@ struct MovementsView: View {
             }
         }
 
+        // Solo se ha recorrido el periodo elegido: puede haber movimientos en otros.
         if loadedMovements.isEmpty, !hasMoreSourceMovements {
-            hasAnyMovements = false
+            hasAnyMovements = (currentMovementCount() ?? 0) > 0
         }
     }
 
+    /// Solo pide a la base de datos el periodo elegido, no todo el histórico.
     private func fetchMovementBatch(offset: Int, limit: Int) throws -> [Movement] {
-        var descriptor = FetchDescriptor<Movement>(
-            sortBy: [
-                SortDescriptor(\Movement.occurredAt, order: .reverse),
-                SortDescriptor(\Movement.createdAt, order: .reverse),
-                SortDescriptor(\Movement.id, order: .forward)
-            ]
-        )
-        descriptor.fetchOffset = offset
-        descriptor.fetchLimit = limit
-        return try modelContext.fetch(descriptor)
-    }
-
-    private func fetchMovementsForSummaryBatch(offset: Int, limit: Int) throws -> [Movement] {
-        var descriptor: FetchDescriptor<Movement>
+        var descriptor = FetchDescriptor<Movement>()
         if let interval = activeDateInterval {
             let start = interval.start
             let end = interval.end
-            descriptor = FetchDescriptor<Movement>(
-                predicate: #Predicate { movement in
-                    movement.occurredAt >= start && movement.occurredAt < end
-                }
-            )
-        } else {
-            descriptor = FetchDescriptor<Movement>()
+            descriptor.predicate = #Predicate { movement in
+                movement.occurredAt >= start && movement.occurredAt < end
+            }
         }
 
         descriptor.sortBy = [
@@ -1445,20 +1423,33 @@ struct MovementsView: View {
     }
 
     private func fetchAvailablePeriodYears() throws -> [Int] {
-        let descriptor = FetchDescriptor<Movement>()
-        let movements = try modelContext.fetch(descriptor)
-        let discoveredYears = movements.reduce(into: Set([calendar.component(.year, from: Date()), selectedYear])) { years, movement in
-            years.insert(calendar.component(.year, from: movement.occurredAt))
+        var years = Set([calendar.component(.year, from: Date()), selectedYear])
+        guard let oldest = try occurredAtLimit(order: .forward),
+              let newest = try occurredAtLimit(order: .reverse) else { return years.sorted(by: >) }
+
+        for year in calendar.component(.year, from: oldest)...calendar.component(.year, from: newest) {
+            guard !years.contains(year), let interval = yearInterval(for: year) else { continue }
+            let start = interval.start
+            let end = interval.end
+            let count = try modelContext.fetchCount(FetchDescriptor<Movement>(
+                predicate: #Predicate { $0.occurredAt >= start && $0.occurredAt < end }
+            ))
+            if count > 0 { years.insert(year) }
         }
-        return discoveredYears.sorted(by: >)
+        return years.sorted(by: >)
     }
 
-    private func matchesActiveFilters(_ movement: Movement) -> Bool {
+    private func occurredAtLimit(order: SortOrder) throws -> Date? {
+        var descriptor = FetchDescriptor<Movement>(sortBy: [SortDescriptor(\Movement.occurredAt, order: order)])
+        descriptor.fetchLimit = 1
+        return try modelContext.fetch(descriptor).first?.occurredAt
+    }
+
+    private func matchesActiveFilters(_ movement: Movement, searchQuery: MovementSearchQuery) -> Bool {
         guard matchesDateFilter(movement) else { return false }
         guard matchesAccountAndTypeFilters(movement) else { return false }
         guard matchesCategoryFilters(movement) else { return false }
-        guard !trimmedSearchText.isEmpty else { return true }
-        return matchesSearch(movement, query: trimmedSearchText)
+        return searchQuery.matches(movement, currencyCode: appCurrencyCode)
     }
 
     private func matchesDateFilter(_ movement: Movement) -> Bool {
@@ -1508,7 +1499,7 @@ struct MovementsView: View {
             )
             recurringConfirmationMovements.append(movement)
             HapticFeedback.success()
-            if matchesActiveFilters(movement) {
+            if matchesActiveFilters(movement, searchQuery: MovementSearchQuery(searchText)) {
                 mergeVisibleMovements([movement], preferredVisibleCount: targetVisibleMovementCount(from: loadedMovements.count))
             }
             refreshSummaryAndRecurringStateSilently(refreshAvailableYears: true)
@@ -1587,41 +1578,6 @@ struct MovementsView: View {
         }
     }
 
-    private func matchesSearch(_ movement: Movement, query: String) -> Bool {
-        let normalizedQuery = normalizeForSearch(query)
-        guard !normalizedQuery.isEmpty else { return true }
-
-        let currencyAmount = movement.amount.asCurrency(code: appCurrencyCode)
-        let rawAmount = movement.amount.asEditableAmount()
-        let signedRawAmount = movement.signedAmount.asEditableAmount()
-
-        let candidates: [String] = [
-            movement.concept,
-            movement.notes,
-            movement.type.displayName,
-            movement.category?.name ?? "",
-            movement.account?.name ?? "Cuenta eliminada",
-            movement.account?.bankDisplayName ?? "",
-            movement.destinationAccount?.name ?? "Cuenta eliminada",
-            movement.destinationAccount?.bankDisplayName ?? "",
-            movement.occurredAt.asSpanishShortDate(),
-            movement.occurredAt.asSpanishDateTime(),
-            currencyAmount,
-            rawAmount,
-            signedRawAmount
-        ]
-
-        return candidates
-            .map(normalizeForSearch)
-            .contains { $0.contains(normalizedQuery) }
-    }
-
-    private func normalizeForSearch(_ text: String) -> String {
-        text
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func monthName(for month: Int) -> String {
         monthOptions.first(where: { $0.0 == month })?.1 ?? "Mes"
     }
@@ -1647,35 +1603,22 @@ struct MovementsView: View {
         }
 
         guard movement.type == .income, let reimbursementForId = movement.reimbursementForId else { return false }
-        return archivedAccountMovementSnapshots.contains { snapshot in
-            snapshot.movementID == reimbursementForId
-            && snapshot.accountID.map { archivedAccountIDs.contains($0) } == true
-        }
+        return archivedReimbursedExpenseIDs.contains(reimbursementForId)
     }
 
-    private func refreshArchivedAccountMovementSnapshots() {
-        let archivedIDs = archivedAccountIDs
-        guard !archivedIDs.isEmpty else {
-            archivedAccountMovementSnapshots = []
+    private func refreshArchivedReimbursedExpenses() {
+        let reimbursedIDs = reimbursementIncomes.compactMap(\.reimbursementForId)
+        guard !reimbursedIDs.isEmpty, accounts.contains(where: \.isArchived) else {
+            archivedReimbursedExpenseIDs = []
             return
         }
 
-        var descriptor = FetchDescriptor<Movement>()
-        descriptor.includePendingChanges = true
-
-        do {
-            let fetchedMovements = try modelContext.fetch(descriptor)
-            archivedAccountMovementSnapshots = fetchedMovements.map { movement in
-                MovementArchivedAccountSnapshot(
-                    movementID: movement.id,
-                    accountID: movement.account?.id,
-                    destinationAccountID: movement.destinationAccount?.id,
-                    reimbursementForID: movement.reimbursementForId
-                )
-            }
-        } catch {
-            archivedAccountMovementSnapshots = []
-        }
+        let expenses = try? modelContext.fetch(FetchDescriptor<Movement>(
+            predicate: #Predicate { reimbursedIDs.contains($0.id) }
+        ))
+        archivedReimbursedExpenseIDs = Set(
+            (expenses ?? []).filter { $0.account?.isArchived == true }.map(\.id)
+        )
     }
 
     private func clearArchivedAccountFilterIfNeeded() {

@@ -565,13 +565,14 @@ private func currentCategorySpending(
 ) -> [UUID: Decimal] {
     guard !categoryIDs.isEmpty else { return [:] }
 
+    let monthStart = calendar.dateInterval(of: .month, for: date)?.start ?? date
     var totals: [UUID: Decimal] = [:]
     for movement in movements {
-        guard movement.type == .expense,
+        let occurredAt = movement.occurredAt
+        guard occurredAt >= monthStart, occurredAt <= date,
+              movement.type == .expense,
               let categoryID = movement.category?.id,
-              categoryIDs.contains(categoryID),
-              movement.occurredAt <= date,
-              calendar.isDate(movement.occurredAt, equalTo: date, toGranularity: .month) else {
+              categoryIDs.contains(categoryID) else {
             continue
         }
         totals[categoryID, default: 0] += movement.statsExpenseAmount

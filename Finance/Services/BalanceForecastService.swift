@@ -62,7 +62,7 @@ enum BalanceForecastService {
         )
 
         return accounts
-            .filter(supports)
+            .filter { supports($0) }
             .compactMap { forecast(for: $0, pending: pending, today: today) }
             .sorted { lhs, rhs in
                 switch (lhs.shortfall, rhs.shortfall) {

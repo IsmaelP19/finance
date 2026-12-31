@@ -29,14 +29,8 @@ struct MovementTypePickerSheet: View {
                                     .frame(width: 30)
                                     .accessibilityHidden(true)
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(option.displayName)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text(description(for: option))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text(option.displayName)
+                                    .foregroundStyle(.primary)
 
                                 Spacer(minLength: 8)
 
@@ -67,13 +61,5 @@ struct MovementTypePickerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-
-    private func description(for type: MovementType) -> String {
-        switch type {
-        case .expense: return "Dinero que sale de una cuenta"
-        case .income: return "Dinero que entra en una cuenta"
-        case .transfer: return "Dinero que mueves entre tus cuentas"
-        }
     }
 }

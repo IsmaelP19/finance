@@ -2,6 +2,14 @@
 
 Lo que ve quien instala Finance en SideStore o SideInstaller. Una sección por cada `AppVersion.current`, la más nueva arriba, con frases cortas y sin términos técnicos. `scripts/update_sidestore_source.py` las lleva a la fuente y a la GitHub Release; si una versión no se publicó, sus cambios se suman a la siguiente que sí.
 
+## 0.7.135
+
+- La app responde antes al abrirla, al cambiar de pestaña y al guardar un movimiento, sobre todo si tienes muchos.
+- Al escribir un concepto que ya has usado, se rellena la categoría de la última vez.
+- El buscador de Movimientos queda oculto y aparece al deslizar hacia abajo.
+- Buscar en Movimientos es más rápido.
+- Elegir el tipo de movimiento es más directo, sin textos de ayuda.
+
 ## 0.7.134
 
 - Copias locales aparece completa desde la primera vez que la abres. Antes podía decir que no había ninguna.
