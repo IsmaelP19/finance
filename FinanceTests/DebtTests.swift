@@ -94,6 +94,81 @@ struct DebtTests {
         #expect(schedule.allSatisfy { $0.interest == 0 })
     }
 
+    @Test func evolutionJoinsTheEstimatedPastTheConfirmedPaymentsAndTheSchedule() throws {
+        let evolution = evolve(payments: [payment(2027, 1, "234.85")])
+
+        // 60 cuotas, 48 por pagar: empieza 13 meses antes de la próxima.
+        #expect(evolution.paid.first == .init(date: day(2025, 12, 5), balance: 12_000))
+        #expect(evolution.estimatedUntil == day(2026, 12, 5))
+        #expect(evolution.paid.count == 14)
+        #expect(evolution.paid[12] == .init(date: day(2026, 12, 5), balance: 10_000))
+        #expect(evolution.paid.last == .init(date: day(2027, 1, 5), balance: decimal("9815.15")))
+        #expect(evolution.pending.first == evolution.paid.last)
+        #expect(evolution.pending.count == 48)
+        #expect(evolution.pending.last == .init(date: day(2030, 12, 5), balance: 0))
+        let all = evolution.paid + evolution.pending.dropFirst()
+        #expect(zip(all, all.dropFirst()).allSatisfy { $0.date < $1.date && $0.balance > $1.balance })
+    }
+
+    @Test func installmentDatesAndInterestAreEnoughToKnowTheLoan() throws {
+        // 10.000 € al 6 % en 48 cuotas son 234,85 €; con la cuota redondeada sale casi lo mismo.
+        let terms = try #require(complete(next: day(2027, 1, 5)))
+        #expect(abs((terms.initialAmount ?? 0) - 10_000) < 1)
+        #expect(terms.outstandingPrincipal == terms.initialAmount)
+        #expect(terms.totalInstallments == 48)
+
+        // Un año después quedan 36 cuotas y la última sale igual que las demás.
+        let later = try #require(complete(next: day(2028, 1, 5)))
+        #expect(later.initialAmount == terms.initialAmount)
+        let schedule = DebtCalculator.schedule(
+            principal: later.outstandingPrincipal, annualRate: 6, installmentAmount: later.installmentAmount,
+            dates: DebtCalculator.paymentDates(from: later.nextPaymentDate, through: later.finalPaymentDate, calendar: calendar)
+        )
+        #expect(schedule.count == 36)
+        #expect(abs((schedule.last?.amount ?? 0) - later.installmentAmount) < 1)
+    }
+
+    @Test func theLoanedAmountMovesTheDifferenceToTheLastInstallment() throws {
+        let terms = try #require(complete(next: day(2027, 2, 5), initial: 12_000))
+        #expect(terms.initialAmount == 12_000)
+        // 12.000 € + 60 € de intereses − 234,85 €.
+        #expect(terms.outstandingPrincipal == decimal("11825.15"))
+    }
+
+    @Test func theBankBalanceWinsAndGivesTheLoanedAmount() throws {
+        let terms = try #require(complete(next: day(2028, 1, 5), outstanding: 9_000))
+        #expect(terms.outstandingPrincipal == 9_000)
+        let back = try #require(complete(next: day(2028, 1, 5), initial: terms.initialAmount))
+        #expect(abs(back.outstandingPrincipal - 9_000) < decimal("0.1"))
+    }
+
+    @Test func interestFreeAndOutOfRangeLoans() throws {
+        #expect(complete(next: day(2028, 1, 5), rate: 0)?.initialAmount == decimal("11272.8"))
+        #expect(complete(next: day(2028, 1, 5), rate: 0)?.outstandingPrincipal == decimal("8454.6"))
+        #expect(complete(next: day(2031, 1, 5)) == nil)
+        #expect(complete(next: day(2026, 12, 5)) == nil)
+        #expect(complete(next: day(2028, 1, 5), initial: 1_000)?.outstandingPrincipal == 0)
+    }
+
+    @Test func evolutionWithoutTheOriginalLoanStartsAtTheKnownBalance() {
+        let evolution = evolve(payments: [], initialAmount: nil)
+        #expect(evolution.estimatedUntil == nil)
+        #expect(evolution.paid == [.init(date: day(2026, 12, 5), balance: 10_000)])
+        #expect(evolution.pending.count == 49)
+    }
+
+    @Test func evolutionOfAPaidOffInterestFreeLoanEndsAtZero() {
+        let dates = DebtCalculator.paymentDates(
+            from: day(2027, 1, 5), through: day(2030, 12, 5), calendar: calendar
+        )
+        let evolution = evolve(
+            payments: dates.map { .init(scheduledDate: $0, amount: decimal("208.33")) }, annualRate: 0
+        )
+        #expect(evolution.paid[6].balance == 11_000)
+        #expect(evolution.paid.last?.balance == 0)
+        #expect(evolution.pending.isEmpty)
+    }
+
     @Test func endOfMonthPaymentsKeepTheirDay() {
         let dates = DebtCalculator.paymentDates(
             from: day(2027, 2, 28), through: day(2027, 5, 31), calendar: calendar
@@ -334,6 +409,30 @@ struct DebtTests {
             ),
             payments: payments, now: now ?? day(2027, 1, 1), calendar: calendar
         )
+    }
+
+    private func complete(
+        next: Date, rate: Decimal = 6, initial: Decimal? = nil, outstanding: Decimal? = nil
+    ) -> DebtCalculator.Terms? {
+        DebtCalculator.completedTerms(
+            installmentAmount: decimal("234.85"), annualRate: rate,
+            firstPaymentDate: day(2027, 1, 5), nextPaymentDate: next, finalPaymentDate: day(2030, 12, 5),
+            initialAmount: initial, outstandingPrincipal: outstanding, calendar: calendar
+        )
+    }
+
+    private func evolve(
+        payments: [DebtCalculator.Payment], annualRate: Decimal = 6, initialAmount: Decimal? = 12_000
+    ) -> DebtCalculator.Evolution {
+        let terms = DebtCalculator.Terms(
+            outstandingPrincipal: 10_000, annualRate: annualRate, installmentAmount: decimal("234.85"),
+            nextPaymentDate: day(2027, 1, 5), finalPaymentDate: day(2030, 12, 5),
+            initialAmount: initialAmount, totalInstallments: 60
+        )
+        let summary = DebtCalculator.summary(
+            terms: terms, payments: payments, now: day(2027, 1, 1), calendar: calendar
+        )
+        return DebtCalculator.evolution(terms: terms, payments: payments, summary: summary, calendar: calendar)
     }
 
     private func payment(_ year: Int, _ month: Int, _ amount: String) -> DebtCalculator.Payment {

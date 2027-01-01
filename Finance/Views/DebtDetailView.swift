@@ -27,6 +27,7 @@ struct DebtDetailView: View {
         NavigationStack {
             Form {
                 balanceSection(summary)
+                evolutionSection(DebtService.evolution(of: debt, summary: summary, rules: rules, movements: payments))
 
                 if let next = summary.nextInstallment {
                     nextInstallmentSection(next)
@@ -131,6 +132,25 @@ struct DebtDetailView: View {
         .financeGlassFormSection()
     }
 
+    @ViewBuilder
+    private func evolutionSection(_ evolution: DebtCalculator.Evolution) -> some View {
+        if evolution.paid.count + evolution.pending.count > 2 {
+            Section {
+                DebtEvolutionChart(evolution: evolution, currencyCode: currencyCode)
+                    .padding(.vertical, 6)
+            } header: {
+                FinanceGlassSectionHeader(title: "Cómo baja la deuda")
+            } footer: {
+                if let date = evolution.estimatedUntil {
+                    Text("Hasta \(date.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "es_ES")))) es aproximado: se calcula con lo que pediste y lo que te quedaba.")
+                } else if debt.initialAmount == nil || debt.totalInstallments == nil {
+                    Text("Para ver también lo que ya habías pagado, edita la deuda y añade el importe que pediste y las cuotas en total.")
+                }
+            }
+            .financeGlassFormSection()
+        }
+    }
+
     private func nextInstallmentSection(_ installment: DebtCalculator.Installment) -> some View {
         Section {
             FinanceValueRow("Fecha", value: installment.date.asSpanishShortDate())
@@ -215,6 +235,16 @@ private struct DebtScheduleView: View {
 
     var body: some View {
         Form {
+            if schedule.count > 1, schedule.contains(where: { $0.interest > 0 }) {
+                Section {
+                    DebtInstallmentsChart(schedule: schedule, currencyCode: currencyCode)
+                        .padding(.vertical, 6)
+                } header: {
+                    FinanceGlassSectionHeader(title: "En qué se va lo que pagas")
+                }
+                .financeGlassFormSection()
+            }
+
             Section {
                 ForEach(schedule) { installment in
                     VStack(alignment: .leading, spacing: 4) {

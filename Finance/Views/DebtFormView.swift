@@ -30,10 +30,10 @@ struct DebtFormView: View {
     @State private var principalText = ""
     @State private var rateText = ""
     @State private var installmentText = ""
+    @State private var firstPaymentDate: Date?
     @State private var nextPaymentDate: Date?
     @State private var finalPaymentDate: Date?
     @State private var initialAmountText = ""
-    @State private var totalInstallmentsText = ""
     @State private var equivalentRateText = ""
     @State private var feeText = ""
     @State private var assetValueText = ""
@@ -48,6 +48,8 @@ struct DebtFormView: View {
     @State private var showingNewCategory = false
 
     @State private var hasLoaded = false
+    /// Lo que queda por pagar lo calcula la app: no se pide, solo se puede corregir.
+    @State private var calculatesPrincipal = true
     @State private var loadedPrincipalText = ""
     @State private var loadedNextPaymentDate: Date?
     @State private var loadedPaymentChoice: PaymentChoice?
@@ -147,11 +149,15 @@ struct DebtFormView: View {
                 TextField("Coche, casa…", text: $name)
                     .multilineTextAlignment(.trailing)
             }
-            amountField("Te queda por pagar", text: $principalText)
+            if !calculatesPrincipal {
+                amountField("Te queda por pagar", text: $principalText)
+            }
         } header: {
             FinanceGlassSectionHeader(title: "¿Qué estás pagando?")
         } footer: {
-            Text("Sin contar los intereses. En tu banco aparece como «capital pendiente» o «pendiente de amortizar».")
+            if !calculatesPrincipal {
+                Text("Sin contar los intereses. En tu banco aparece como «capital pendiente» o «pendiente de amortizar».")
+            }
         }
         .financeGlassFormSection()
     }
@@ -159,11 +165,15 @@ struct DebtFormView: View {
     private var installmentSection: some View {
         Section {
             amountField("Cuota", text: $installmentText)
-            dateRow("Próximo pago", date: $nextPaymentDate, suggestion: Date())
+            if calculatesPrincipal {
+                dateRow("Primer pago", date: $firstPaymentDate, suggestion: Date())
+            } else {
+                dateRow("Próximo pago", date: $nextPaymentDate, suggestion: Date())
+            }
             dateRow(
                 "Último pago",
                 date: $finalPaymentDate,
-                suggestion: calendar.date(byAdding: .year, value: 1, to: nextPaymentDate ?? Date()) ?? Date()
+                suggestion: calendar.date(byAdding: .year, value: 1, to: max(firstPaymentDate ?? Date(), Date())) ?? Date()
             )
         } header: {
             FinanceGlassSectionHeader(title: "¿Cuánto pagas al mes?")
@@ -185,30 +195,57 @@ struct DebtFormView: View {
     @ViewBuilder
     private var resultSection: some View {
         if let terms = parsedTerms {
+            let preview = preview(of: terms)
             if let problem = problem(in: terms) {
                 Section {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
                 .financeGlassFormSection()
-            } else if let last = previewSchedule(terms).last {
-                let schedule = previewSchedule(terms)
+            } else if let last = preview.schedule.last {
+                let schedule = preview.schedule
                 Section {
+                    if EditableAmount.parse(initialAmountText) == nil, let initial = terms.initialAmount {
+                        amountRow("Pediste, más o menos", initial)
+                    }
+                    amountRow("Te queda, sin intereses", preview.principal)
+                    if schedule.contains(where: { $0.interest > 0 }) {
+                        amountRow("Te queda, con intereses", schedule.reduce(0) { $0 + $1.amount })
+                    }
                     Text(resultText(schedule: schedule, last: last, terms: terms))
                 } header: {
                     FinanceGlassSectionHeader(title: "Comprueba que cuadra")
                 } footer: {
-                    if last.amount > terms.installmentAmount * Decimal(string: "1.1")! {
+                    if seemsToIncludeInterest(terms, last: last) {
+                        Text("Lo que has puesto como pendiente parece incluir los intereses. Déjalo vacío y se calcula solo.")
+                            .foregroundStyle(.orange)
+                    } else if last.amount > terms.installmentAmount * Decimal(string: "1.1")! {
                         Text("La última cuota es mayor que las demás. Es normal si tu préstamo tiene cuota final; si no, revisa los datos.")
                             .foregroundStyle(.orange)
                     } else if last.date < calendar.startOfDay(for: terms.finalPaymentDate) {
                         Text("Con estos datos terminarías antes del último pago. Revisa la cuota y las fechas.")
                             .foregroundStyle(.orange)
+                    } else if calculatesPrincipal, principalText.isEmpty, schedule.count < terms.totalInstallments ?? 0 {
+                        Text("Cuenta como pagadas las cuotas anteriores. Si adelantaste dinero o no te cuadra, abre «Añadir más datos» y pon lo que te queda según el banco.")
                     }
                 }
                 .financeGlassFormSection()
             }
         }
+    }
+
+    /// El banco a veces da la suma de las cuotas que faltan en lugar del capital.
+    private func seemsToIncludeInterest(_ terms: DebtCalculator.Terms, last: DebtCalculator.Installment) -> Bool {
+        guard !principalText.isEmpty, last.amount > terms.installmentAmount * Decimal(string: "1.1")! else { return false }
+        let pending = DebtCalculator.paymentDates(
+            from: terms.nextPaymentDate, through: terms.finalPaymentDate, calendar: calendar
+        ).count
+        let total = terms.installmentAmount * Decimal(pending)
+        return abs(terms.outstandingPrincipal - total) < terms.installmentAmount / 2
+    }
+
+    private func amountRow(_ title: String, _ amount: Decimal) -> some View {
+        FinanceValueRow(title, value: amount.asCurrency(code: appCurrencyCode))
     }
 
     private func resultText(
@@ -290,20 +327,22 @@ struct DebtFormView: View {
     private var moreDataSection: some View {
         Section {
             DisclosureGroup("Añadir más datos", isExpanded: $showingMoreData) {
-                amountField("Importe que pediste", text: $initialAmountText)
-                LabeledContent("Cuotas en total") {
-                    TextField("Opcional", text: $totalInstallmentsText)
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
+                if calculatesPrincipal {
+                    amountField("Te queda según el banco", text: $principalText)
+                } else {
+                    dateRow("Primer pago", date: $firstPaymentDate, suggestion: Date())
                 }
+                amountField("Importe que pediste", text: $initialAmountText)
                 percentField("TAE", text: $equivalentRateText)
-                percentField("Comisión por adelantar pagos", text: $feeText)
-                amountField("Lo que vale hoy lo comprado", text: $assetValueText)
+                percentField("Comisión por adelantar", text: $feeText)
+                amountField("Valor de lo comprado", text: $assetValueText)
                 TextField("Notas", text: $notes, axis: .vertical)
             }
         } footer: {
             if showingMoreData {
-                Text("Si pones lo que vale hoy, por ejemplo, el coche, se suma a tu patrimonio para compensar la deuda.")
+                Text(calculatesPrincipal
+                    ? "Lo que te queda va sin intereses; en tu banco es el «capital pendiente». Pon el importe que pediste si la última cuota es más alta que las demás. Lo que vale hoy lo comprado se suma a tu patrimonio."
+                    : "Lo que vale hoy lo comprado, por ejemplo, el coche, se suma a tu patrimonio para compensar la deuda.")
             }
         }
         .financeGlassFormSection()
@@ -330,6 +369,8 @@ struct DebtFormView: View {
                 TextField("0,00", text: text)
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
+                    // Deja sitio al título, que si no se corta.
+                    .frame(maxWidth: 100)
                     .accessibilityLabel(title)
                 Text(AppCurrency.symbol(for: appCurrencyCode)).foregroundStyle(.secondary)
             }
@@ -342,6 +383,7 @@ struct DebtFormView: View {
                 TextField("0,00", text: text)
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 100)
                     .accessibilityLabel(title)
                 Text("%").foregroundStyle(.secondary)
             }
@@ -351,17 +393,68 @@ struct DebtFormView: View {
     // MARK: - Datos
 
     private var parsedTerms: DebtCalculator.Terms? {
-        guard let principal = EditableAmount.parse(principalText), principal > 0,
-              let rate = DebtRateText.parse(rateText),
+        guard let next = effectiveNextPaymentDate,
+              let principal = optionalAmount(principalText),
+              principal.value != nil || principalText.isEmpty else { return nil }
+        return terms(next: next, principal: principal.value)
+    }
+
+    private func terms(next: Date, principal: Decimal?) -> DebtCalculator.Terms? {
+        guard let rate = DebtRateText.parse(rateText),
               let installment = EditableAmount.parse(installmentText), installment > 0,
-              let nextPaymentDate, let finalPaymentDate else { return nil }
+              let final = finalPaymentDate.map({ calendar.startOfDay(for: $0) }),
+              let initial = optionalAmount(initialAmountText) else { return nil }
+
+        if let firstPaymentDate {
+            return DebtCalculator.completedTerms(
+                installmentAmount: installment,
+                annualRate: rate,
+                firstPaymentDate: calendar.startOfDay(for: firstPaymentDate),
+                nextPaymentDate: next,
+                finalPaymentDate: final,
+                initialAmount: initial.value,
+                outstandingPrincipal: principal,
+                calendar: calendar
+            )
+        }
+        guard let outstanding = principal, outstanding > 0 else { return nil }
         return DebtCalculator.Terms(
-            outstandingPrincipal: principal,
+            outstandingPrincipal: outstanding,
             annualRate: rate,
             installmentAmount: installment,
-            nextPaymentDate: calendar.startOfDay(for: nextPaymentDate),
-            finalPaymentDate: calendar.startOfDay(for: finalPaymentDate)
+            nextPaymentDate: next,
+            finalPaymentDate: final,
+            initialAmount: initial.value
         )
+    }
+
+    /// Al añadir, la primera cuota que no ha vencido. Al editar, la que ya servía de partida,
+    /// para que las cuotas confirmadas sigan contando.
+    private var effectiveNextPaymentDate: Date? {
+        if let debtToEdit, calculatesPrincipal, principalText.isEmpty {
+            return calendar.startOfDay(for: debtToEdit.nextPaymentDate)
+        }
+        if debtToEdit != nil {
+            return nextPaymentDate.map { calendar.startOfDay(for: $0) }
+        }
+        guard let firstPaymentDate, let finalPaymentDate else { return nil }
+        let today = calendar.startOfDay(for: Date())
+        return DebtCalculator.paymentDates(from: firstPaymentDate, through: finalPaymentDate, calendar: calendar)
+            .first { $0 >= today }
+    }
+
+    /// Lo que queda hoy. Al editar una deuda calculada se descuentan las cuotas ya confirmadas.
+    private func preview(of terms: DebtCalculator.Terms) -> (principal: Decimal, schedule: [DebtCalculator.Installment]) {
+        guard let debtToEdit, calculatesPrincipal, principalText.isEmpty else {
+            return (terms.outstandingPrincipal, previewSchedule(terms))
+        }
+        let summary = DebtCalculator.summary(
+            terms: terms,
+            payments: DebtService.confirmedPayments(of: debtToEdit, in: recurringPayments),
+            now: Date(),
+            calendar: calendar
+        )
+        return (summary.remainingPrincipal, summary.schedule)
     }
 
     private func previewSchedule(_ terms: DebtCalculator.Terms) -> [DebtCalculator.Installment] {
@@ -376,6 +469,9 @@ struct DebtFormView: View {
     }
 
     private func problem(in terms: DebtCalculator.Terms) -> String? {
+        if terms.outstandingPrincipal <= 0 {
+            return "Con estos datos ya estaría pagada. Revisa el importe que pediste, la cuota y las fechas."
+        }
         if terms.finalPaymentDate < terms.nextPaymentDate {
             return "El último pago no puede ser anterior al próximo."
         }
@@ -396,14 +492,12 @@ struct DebtFormView: View {
             .map { $0.recurringScheduledAt ?? $0.occurredAt }
             .max() ?? .distantPast
         name = debt.name
-        principalText = summary.remainingPrincipal.asEditableAmount()
+        loadAmounts(of: debt, summary: summary)
         rateText = DebtRateText.format(debt.annualRate)
         installmentText = DebtService.currentInstallment(of: debt, rules: rules).asEditableAmount()
         // Tras la última cuota pagada, para que un ajuste no vuelva a contarla.
         nextPaymentDate = summary.schedule.first { $0.date > lastPaid }?.date ?? debt.nextPaymentDate
         finalPaymentDate = debt.finalPaymentDate
-        initialAmountText = debt.initialAmount?.asEditableAmount() ?? ""
-        totalInstallmentsText = debt.totalInstallments.map(String.init) ?? ""
         equivalentRateText = debt.annualEquivalentRate.map { DebtRateText.format($0) } ?? ""
         feeText = debt.earlyRepaymentFeeRate.map { DebtRateText.format($0) } ?? ""
         assetValueText = debt.assetValue?.asEditableAmount() ?? ""
@@ -412,8 +506,37 @@ struct DebtFormView: View {
         loadedPrincipalText = principalText
         loadedNextPaymentDate = nextPaymentDate
         loadedPaymentChoice = paymentChoice
-        showingMoreData = [initialAmountText, totalInstallmentsText, equivalentRateText, feeText, assetValueText, notes]
+        showingMoreData = [initialAmountText, equivalentRateText, feeText, assetValueText, notes]
             .contains { !$0.isEmpty }
+    }
+
+    /// Lo que calculó la app se deja vacío para que se recalcule si cambia la cuota o el interés.
+    private func loadAmounts(of debt: Debt, summary: DebtCalculator.Summary) {
+        calculatesPrincipal = false
+        principalText = summary.remainingPrincipal.asEditableAmount()
+        initialAmountText = debt.initialAmount?.asEditableAmount() ?? ""
+        guard let total = debt.totalInstallments, total > 0,
+              let first = calendar.date(byAdding: .month, value: 1 - total, to: debt.finalPaymentDate) else { return }
+        firstPaymentDate = first
+
+        func completed(initial: Decimal?, outstanding: Decimal?) -> DebtCalculator.Terms? {
+            DebtCalculator.completedTerms(
+                installmentAmount: debt.installmentAmount, annualRate: debt.annualRate,
+                firstPaymentDate: first, nextPaymentDate: debt.nextPaymentDate,
+                finalPaymentDate: debt.finalPaymentDate,
+                initialAmount: initial, outstandingPrincipal: outstanding, calendar: calendar
+            )
+        }
+        let keepsInstallment = DebtService.currentInstallment(of: debt, rules: rules) == debt.installmentAmount
+        if keepsInstallment, !summary.isPaidOff,
+           completed(initial: debt.initialAmount, outstanding: nil)?.outstandingPrincipal == debt.outstandingPrincipal {
+            calculatesPrincipal = true
+            principalText = ""
+        }
+        let calculatedInitial = completed(
+            initial: nil, outstanding: calculatesPrincipal ? nil : debt.outstandingPrincipal
+        )?.initialAmount
+        if calculatedInitial == debt.initialAmount { initialAmountText = "" }
     }
 
     // MARK: - Guardar
@@ -432,20 +555,13 @@ struct DebtFormView: View {
         }
         if let problem = problem(in: terms) { return fail(problem) }
 
-        guard let initialAmount = optionalAmount(initialAmountText),
-              let assetValue = optionalAmount(assetValueText),
+        guard let assetValue = optionalAmount(assetValueText),
               let equivalentRate = optionalRate(equivalentRateText),
               let fee = optionalRate(feeText) else {
             return fail("Revisa los importes y porcentajes opcionales, o déjalos vacíos.")
         }
-        if let initial = initialAmount.value, initial < terms.outstandingPrincipal {
+        if let initial = terms.initialAmount, initial < terms.outstandingPrincipal {
             return fail("El importe que pediste no puede ser menor que lo que te queda por pagar.")
-        }
-        let pendingCount = previewSchedule(terms).count
-        let totalText = totalInstallmentsText.trimmingCharacters(in: .whitespaces)
-        let totalInstallments = Int(totalText)
-        if !totalText.isEmpty, (totalInstallments ?? 0) < pendingCount {
-            return fail("Las cuotas en total no pueden ser menos que las \(pendingCount) que te quedan.")
         }
 
         let account = activeAccounts.first { $0.id == accountID }
@@ -463,17 +579,20 @@ struct DebtFormView: View {
         if let debtToEdit {
             debt = debtToEdit
             // Solo se cambia el punto de partida si el usuario ha introducido otro dato del banco.
-            if principalText != loadedPrincipalText || nextPaymentDate != loadedNextPaymentDate {
-                if debt.initialAmount == nil, initialAmount.value == nil,
+            if principalText.isEmpty || principalText != loadedPrincipalText || nextPaymentDate != loadedNextPaymentDate {
+                if debt.initialAmount == nil, terms.initialAmount == nil,
                    debt.outstandingPrincipal > terms.outstandingPrincipal {
                     debt.initialAmount = debt.outstandingPrincipal
                 } else {
-                    debt.initialAmount = initialAmount.value
+                    debt.initialAmount = terms.initialAmount
                 }
                 debt.outstandingPrincipal = terms.outstandingPrincipal
                 debt.nextPaymentDate = terms.nextPaymentDate
             } else {
-                debt.initialAmount = initialAmount.value
+                // Se calcula desde el mismo punto de partida, no desde lo que queda hoy.
+                debt.initialAmount = self.terms(
+                    next: debt.nextPaymentDate, principal: debt.outstandingPrincipal
+                )?.initialAmount ?? terms.initialAmount
             }
             debt.name = trimmedName
             debt.finalPaymentDate = terms.finalPaymentDate
@@ -487,11 +606,11 @@ struct DebtFormView: View {
                 finalPaymentDate: terms.finalPaymentDate,
                 annualRate: terms.annualRate,
                 installmentAmount: terms.installmentAmount,
-                initialAmount: initialAmount.value
+                initialAmount: terms.initialAmount
             )
             modelContext.insert(debt)
         }
-        debt.totalInstallments = totalInstallments
+        debt.totalInstallments = terms.totalInstallments
         debt.annualEquivalentRate = equivalentRate.value
         debt.earlyRepaymentFeeRate = fee.value
         debt.assetValue = assetValue.value
@@ -503,11 +622,28 @@ struct DebtFormView: View {
     }
 
     private var missingDataMessage: String {
-        if (EditableAmount.parse(principalText) ?? 0) <= 0 { return "Escribe cuánto te queda por pagar." }
+        if !principalText.isEmpty, (EditableAmount.parse(principalText) ?? 0) <= 0 {
+            return "Lo que te queda por pagar tiene que ser mayor que 0. Si lo dejas vacío, se calcula."
+        }
+        if optionalAmount(initialAmountText) == nil {
+            return "Revisa el importe que pediste, o déjalo vacío."
+        }
         if (EditableAmount.parse(installmentText) ?? 0) <= 0 { return "Escribe cuánto pagas al mes." }
-        if nextPaymentDate == nil { return "Elige la fecha del próximo pago." }
-        if finalPaymentDate == nil { return "Elige la fecha del último pago." }
-        return "Escribe el interés (TIN), entre 0 y 100. Si no pagas intereses, pon 0."
+        if calculatesPrincipal, firstPaymentDate == nil { return "Elige la fecha del primer pago." }
+        if !calculatesPrincipal, nextPaymentDate == nil { return "Elige la fecha del próximo pago." }
+        guard let finalPaymentDate else { return "Elige la fecha del último pago." }
+        if principalText.isEmpty, firstPaymentDate == nil {
+            return "Escribe cuánto te queda por pagar o, en «Añadir más datos», la fecha del primer pago."
+        }
+        guard DebtRateText.parse(rateText) != nil else {
+            return "Escribe el interés (TIN), entre 0 y 100. Si no pagas intereses, pon 0."
+        }
+        if let firstPaymentDate, finalPaymentDate < firstPaymentDate {
+            return "El último pago no puede ser anterior al primero."
+        }
+        return debtToEdit == nil
+            ? "El último pago ya ha pasado: esta deuda estaría terminada."
+            : "El próximo pago tiene que estar entre el primero y el último."
     }
 
     private func applyPaymentChoice(to debt: Debt, account: BankAccount?) {

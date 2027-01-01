@@ -25,24 +25,47 @@ enum DebtService {
         calendar: Calendar = RecurringMovementService.recurrenceCalendar
     ) -> DebtCalculator.Summary {
         DebtCalculator.summary(
-            terms: DebtCalculator.Terms(
-                outstandingPrincipal: debt.outstandingPrincipal,
-                annualRate: debt.annualRate,
-                installmentAmount: currentInstallment(of: debt, rules: rules),
-                nextPaymentDate: debt.nextPaymentDate,
-                finalPaymentDate: debt.finalPaymentDate,
-                initialAmount: debt.initialAmount,
-                totalInstallments: debt.totalInstallments
-            ),
-            payments: payments(of: debt, in: movements).map {
-                DebtCalculator.Payment(
-                    scheduledDate: $0.recurringScheduledAt ?? $0.occurredAt,
-                    amount: $0.amount
-                )
-            },
+            terms: terms(of: debt, rules: rules),
+            payments: confirmedPayments(of: debt, in: movements),
             now: now,
             calendar: calendar
         )
+    }
+
+    static func evolution(
+        of debt: Debt,
+        summary: DebtCalculator.Summary,
+        rules: [RecurringMovement],
+        movements: [Movement],
+        calendar: Calendar = RecurringMovementService.recurrenceCalendar
+    ) -> DebtCalculator.Evolution {
+        DebtCalculator.evolution(
+            terms: terms(of: debt, rules: rules),
+            payments: confirmedPayments(of: debt, in: movements),
+            summary: summary,
+            calendar: calendar
+        )
+    }
+
+    private static func terms(of debt: Debt, rules: [RecurringMovement]) -> DebtCalculator.Terms {
+        DebtCalculator.Terms(
+            outstandingPrincipal: debt.outstandingPrincipal,
+            annualRate: debt.annualRate,
+            installmentAmount: currentInstallment(of: debt, rules: rules),
+            nextPaymentDate: debt.nextPaymentDate,
+            finalPaymentDate: debt.finalPaymentDate,
+            initialAmount: debt.initialAmount,
+            totalInstallments: debt.totalInstallments
+        )
+    }
+
+    static func confirmedPayments(of debt: Debt, in movements: [Movement]) -> [DebtCalculator.Payment] {
+        payments(of: debt, in: movements).map {
+            DebtCalculator.Payment(
+                scheduledDate: $0.recurringScheduledAt ?? $0.occurredAt,
+                amount: $0.amount
+            )
+        }
     }
 
     static func netWorth(

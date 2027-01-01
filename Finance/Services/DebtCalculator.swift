@@ -52,6 +52,22 @@ nonisolated enum DebtCalculator {
         var lastInstallment: Installment? { schedule.last }
     }
 
+    /// Lo que queda por pagar en una fecha, para dibujarlo.
+    struct BalancePoint: Equatable, Sendable {
+        let date: Date
+        let balance: Decimal
+    }
+
+    /// Cómo ha bajado la deuda y cómo bajará si se paga cada cuota.
+    struct Evolution: Equatable, Sendable {
+        /// Del inicio, si se conoce, a la última cuota confirmada.
+        let paid: [BalancePoint]
+        /// De ahí a la última cuota. El primer punto es el último de `paid`.
+        let pending: [BalancePoint]
+        /// Hasta aquí la curva es aproximada: solo se conocen sus extremos.
+        let estimatedUntil: Date?
+    }
+
     /// Resto máximo que se considera redondeo una vez pagadas todas las cuotas.
     private static let roundingTolerance: Decimal = 1
     private static let maximumInstallments = 600
@@ -88,20 +104,8 @@ nonisolated enum DebtCalculator {
         now: Date,
         calendar: Calendar
     ) -> Summary {
-        let start = calendar.startOfDay(for: terms.nextPaymentDate)
-        // Lo anterior a la próxima cuota ya está incluido en el dato del banco.
-        let applied = payments
-            .filter { $0.amount > 0 && calendar.startOfDay(for: $0.scheduledDate) >= start }
-            .sorted { $0.scheduledDate < $1.scheduledDate }
-
-        var balance = max(terms.outstandingPrincipal, 0)
-        var paidMonths: Set<Int> = []
-        for payment in applied {
-            // Un segundo pago en el mismo mes ya no devenga otra mensualidad de interés.
-            let isNewMonth = paidMonths.insert(monthIndex(payment.scheduledDate, calendar)).inserted
-            let interest = isNewMonth ? monthlyInterest(on: balance, annualRate: terms.annualRate) : 0
-            balance = max(balance + interest - payment.amount, 0)
-        }
+        let (balances, paidMonths) = confirmedBalances(terms: terms, payments: payments, calendar: calendar)
+        var balance = balances.last?.balance ?? max(terms.outstandingPrincipal, 0)
 
         let pendingDates = paymentDates(
             from: terms.nextPaymentDate, through: terms.finalPaymentDate, calendar: calendar
@@ -128,6 +132,158 @@ nonisolated enum DebtCalculator {
                 balance <= 0 ? total : min(max(total - pendingDates.count, 0), total)
             }
         )
+    }
+
+    /// Completa un préstamo a partir de la cuota, las fechas y el interés.
+    ///
+    /// Sin más datos, supone que todas las cuotas son iguales. Con el importe pedido, la diferencia
+    /// va a la última cuota; con lo que queda según el banco, se calcula hacia atrás lo que se pidió.
+    /// - Returns: `nil` si `nextPaymentDate` no está entre el primer y el último pago.
+    static func completedTerms(
+        installmentAmount: Decimal,
+        annualRate: Decimal,
+        firstPaymentDate: Date,
+        nextPaymentDate: Date,
+        finalPaymentDate: Date,
+        initialAmount: Decimal? = nil,
+        outstandingPrincipal: Decimal? = nil,
+        calendar: Calendar
+    ) -> Terms? {
+        let dates = paymentDates(from: firstPaymentDate, through: finalPaymentDate, calendar: calendar)
+        let paidCount = monthIndex(nextPaymentDate, calendar) - monthIndex(firstPaymentDate, calendar)
+        guard finalPaymentDate >= firstPaymentDate, dates.indices.contains(paidCount) else { return nil }
+
+        let initial = initialAmount ?? startingPrincipal(
+            endingAt: outstandingPrincipal ?? 0,
+            after: outstandingPrincipal == nil ? dates.count : paidCount,
+            installmentAmount: installmentAmount,
+            annualRate: annualRate
+        )
+        let outstanding: Decimal
+        if let outstandingPrincipal {
+            outstanding = outstandingPrincipal
+        } else if paidCount == 0 {
+            outstanding = initial
+        } else {
+            let past = schedule(
+                principal: initial, annualRate: annualRate, installmentAmount: installmentAmount, dates: dates
+            )
+            outstanding = past.indices.contains(paidCount - 1) ? past[paidCount - 1].remainingPrincipal : 0
+        }
+        return Terms(
+            outstandingPrincipal: outstanding,
+            annualRate: annualRate,
+            installmentAmount: installmentAmount,
+            nextPaymentDate: nextPaymentDate,
+            finalPaymentDate: finalPaymentDate,
+            initialAmount: initial,
+            totalInstallments: dates.count
+        )
+    }
+
+    /// Lo que había que deber para que, tras `count` cuotas iguales, quede `balance`.
+    private static func startingPrincipal(
+        endingAt balance: Decimal,
+        after count: Int,
+        installmentAmount: Decimal,
+        annualRate: Decimal
+    ) -> Decimal {
+        guard count > 0 else { return balance }
+        guard annualRate > 0 else { return balance + installmentAmount * Decimal(count) }
+        let rate = annualRate / 1200
+        var principal = balance
+        for _ in 0..<count {
+            // Se redondea para que los decimales no crezcan en cada vuelta.
+            principal = rounded((principal + installmentAmount) / (1 + rate), scale: 12)
+        }
+        return roundedToCents(principal)
+    }
+
+    /// Lo que queda tras cada cuota confirmada y los meses que ya están pagados.
+    private static func confirmedBalances(
+        terms: Terms,
+        payments: [Payment],
+        calendar: Calendar
+    ) -> (balances: [BalancePoint], paidMonths: Set<Int>) {
+        let start = calendar.startOfDay(for: terms.nextPaymentDate)
+        // Lo anterior a la próxima cuota ya está incluido en el dato del banco.
+        let applied = payments
+            .filter { $0.amount > 0 && calendar.startOfDay(for: $0.scheduledDate) >= start }
+            .sorted { $0.scheduledDate < $1.scheduledDate }
+
+        var balance = max(terms.outstandingPrincipal, 0)
+        var balances: [BalancePoint] = []
+        var paidMonths: Set<Int> = []
+        for payment in applied {
+            // Un segundo pago en el mismo mes ya no devenga otra mensualidad de interés.
+            let isNewMonth = paidMonths.insert(monthIndex(payment.scheduledDate, calendar)).inserted
+            let interest = isNewMonth ? monthlyInterest(on: balance, annualRate: terms.annualRate) : 0
+            balance = max(balance + interest - payment.amount, 0)
+            balances.append(BalancePoint(date: payment.scheduledDate, balance: balance))
+        }
+        return (balances, paidMonths)
+    }
+
+    /// `summary` debe ser el de las mismas condiciones y pagos.
+    static func evolution(
+        terms: Terms,
+        payments: [Payment],
+        summary: Summary,
+        calendar: Calendar
+    ) -> Evolution {
+        var paid = estimatedHistory(terms: terms, calendar: calendar)
+        let estimatedUntil = paid.count > 1 ? paid.last?.date : nil
+        paid += confirmedBalances(terms: terms, payments: payments, calendar: calendar).balances
+        if summary.isPaidOff, let last = paid.popLast() {
+            paid.append(BalancePoint(date: last.date, balance: 0))
+        }
+
+        // Con cuotas adelantadas, lo pendiente puede empezar antes del último pago.
+        let current = paid.last
+        let pending = summary.schedule
+            .filter { installment in current.map { installment.date > $0.date } ?? true }
+            .map { BalancePoint(date: $0.date, balance: $0.remainingPrincipal) }
+        return Evolution(
+            paid: paid,
+            pending: pending.isEmpty ? [] : (current.map { [$0] } ?? []) + pending,
+            estimatedUntil: estimatedUntil
+        )
+    }
+
+    /// Del importe pedido a lo que quedaba al apuntar la deuda. Solo se conocen esos dos datos:
+    /// entre ellos se usa la cuota constante que lleva de uno a otro con el interés del préstamo.
+    /// Sin el importe pedido o el total de cuotas, solo el punto de partida conocido.
+    private static func estimatedHistory(terms: Terms, calendar: Calendar) -> [BalancePoint] {
+        let outstanding = max(terms.outstandingPrincipal, 0)
+        func date(monthsBefore months: Int) -> Date {
+            calendar.date(byAdding: .month, value: -months, to: terms.nextPaymentDate) ?? terms.nextPaymentDate
+        }
+        let known = BalancePoint(date: date(monthsBefore: 1), balance: outstanding)
+
+        guard let initial = terms.initialAmount, let total = terms.totalInstallments, initial > outstanding else {
+            return [known]
+        }
+        let pendingCount = paymentDates(
+            from: terms.nextPaymentDate, through: terms.finalPaymentDate, calendar: calendar
+        ).count
+        let paidCount = min(total - pendingCount, maximumInstallments)
+        guard paidCount > 0 else { return [known] }
+
+        let rate = (terms.annualRate as NSDecimalNumber).doubleValue / 1200
+        let start = (initial as NSDecimalNumber).doubleValue
+        let end = (outstanding as NSDecimalNumber).doubleValue
+        let growth = pow(1 + rate, Double(paidCount))
+        let installment = rate > 0
+            ? (start * growth - end) * rate / (growth - 1)
+            : (start - end) / Double(paidCount)
+
+        var balance = start
+        var points = [BalancePoint(date: date(monthsBefore: paidCount + 1), balance: initial)]
+        for index in stride(from: paidCount, to: 1, by: -1) {
+            balance = balance * (1 + rate) - installment
+            points.append(BalancePoint(date: date(monthsBefore: index), balance: roundedToCents(Decimal(balance))))
+        }
+        return points + [known]
     }
 
     static func schedule(
@@ -161,9 +317,13 @@ nonisolated enum DebtCalculator {
     }
 
     private static func roundedToCents(_ value: Decimal) -> Decimal {
+        rounded(value, scale: 2)
+    }
+
+    private static func rounded(_ value: Decimal, scale: Int) -> Decimal {
         var source = value
         var result = Decimal()
-        NSDecimalRound(&result, &source, 2, .plain)
+        NSDecimalRound(&result, &source, scale, .plain)
         return result
     }
 }
