@@ -7,6 +7,7 @@ Lo que ve quien instala Finance en SideStore o SideInstaller. Una sección por c
 - El detalle de cada deuda tiene una gráfica de cómo baja, desde que la pediste hasta la última cuota.
 - En las cuotas pendientes ves cuánto de lo que pagas baja la deuda y cuánto son intereses.
 - Para añadir una deuda basta con la cuota, el primer y el último pago y el interés. Lo que pediste y lo que te queda se calculan solos.
+- Puedes amortizar una parte o toda la deuda, con la comisión en porcentaje o en importe. Eliges terminar antes o pagar menos al mes.
 
 ## 0.7.136
 

@@ -222,7 +222,7 @@ struct DebtFormView: View {
                     } else if last.amount > terms.installmentAmount * Decimal(string: "1.1")! {
                         Text("La última cuota es mayor que las demás. Es normal si tu préstamo tiene cuota final; si no, revisa los datos.")
                             .foregroundStyle(.orange)
-                    } else if last.date < calendar.startOfDay(for: terms.finalPaymentDate) {
+                    } else if !hasEarlyRepayments, last.date < calendar.startOfDay(for: terms.finalPaymentDate) {
                         Text("Con estos datos terminarías antes del último pago. Revisa la cuota y las fechas.")
                             .foregroundStyle(.orange)
                     } else if calculatesPrincipal, principalText.isEmpty, schedule.count < terms.totalInstallments ?? 0 {
@@ -232,6 +232,11 @@ struct DebtFormView: View {
                 .financeGlassFormSection()
             }
         }
+    }
+
+    /// Con amortizaciones es normal terminar antes de lo previsto.
+    private var hasEarlyRepayments: Bool {
+        debtToEdit.map { !DebtService.earlyRepayments(of: $0, in: recurringPayments).isEmpty } ?? false
     }
 
     /// El banco a veces da la suma de las cuotas que faltan en lugar del capital.
@@ -364,30 +369,11 @@ struct DebtFormView: View {
     }
 
     private func amountField(_ title: String, text: Binding<String>) -> some View {
-        LabeledContent(title) {
-            HStack(spacing: 4) {
-                TextField("0,00", text: text)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    // Deja sitio al título, que si no se corta.
-                    .frame(maxWidth: 100)
-                    .accessibilityLabel(title)
-                Text(AppCurrency.symbol(for: appCurrencyCode)).foregroundStyle(.secondary)
-            }
-        }
+        DebtNumberField(title, text: text, unit: AppCurrency.symbol(for: appCurrencyCode))
     }
 
     private func percentField(_ title: String, text: Binding<String>) -> some View {
-        LabeledContent(title) {
-            HStack(spacing: 4) {
-                TextField("0,00", text: text)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 100)
-                    .accessibilityLabel(title)
-                Text("%").foregroundStyle(.secondary)
-            }
-        }
+        DebtNumberField(title, text: text, unit: "%")
     }
 
     // MARK: - Datos
@@ -588,6 +574,7 @@ struct DebtFormView: View {
                 }
                 debt.outstandingPrincipal = terms.outstandingPrincipal
                 debt.nextPaymentDate = terms.nextPaymentDate
+                if !principalText.isEmpty { debt.principalSetAt = Date() }
             } else {
                 // Se calcula desde el mismo punto de partida, no desde lo que queda hoy.
                 debt.initialAmount = self.terms(
@@ -618,6 +605,16 @@ struct DebtFormView: View {
         debt.updatedAt = Date()
 
         applyPaymentChoice(to: debt, account: account)
+        do {
+            DebtService.updateRuleEnd(
+                for: debt,
+                rules: try modelContext.fetch(FetchDescriptor<RecurringMovement>()),
+                movements: try modelContext.fetch(FetchDescriptor<Movement>())
+            )
+        } catch {
+            modelContext.rollback()
+            return fail("No se pudo guardar la deuda: \(error.localizedDescription)")
+        }
         commit()
     }
 
@@ -665,10 +662,6 @@ struct DebtFormView: View {
             DebtService.link(debt, to: rule, rules: rules, movements: recurringPayments)
             if rule.amount != debt.installmentAmount {
                 rule.amount = debt.installmentAmount
-                rule.updatedAt = Date()
-            }
-            if let end = rule.endDate, end != debt.finalPaymentDate {
-                rule.endDate = debt.finalPaymentDate
                 rule.updatedAt = Date()
             }
         }

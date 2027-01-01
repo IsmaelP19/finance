@@ -83,7 +83,9 @@ private extension MovementDTO {
         accountId: UUID?,
         destinationAccountId: UUID?,
         categoryId: UUID?,
-        debtId: UUID?
+        debtId: UUID?,
+        earlyRepaymentCost: Decimal?,
+        installmentBeforeRepayment: Decimal?
     ) {
         self.id = id
         self.concept = concept
@@ -102,6 +104,8 @@ private extension MovementDTO {
         self.destinationAccountId = destinationAccountId
         self.categoryId = categoryId
         self.debtId = debtId
+        self.earlyRepaymentCost = earlyRepaymentCost
+        self.installmentBeforeRepayment = installmentBeforeRepayment
     }
 }
 
@@ -380,6 +384,8 @@ enum DataExportService {
         let destinationAccountId: UUID?
         let categoryId: UUID?
         let debtId: UUID?
+        let earlyRepaymentCost: Decimal?
+        let installmentBeforeRepayment: Decimal?
     }
 
     private struct RawInvestmentSnapshot: Sendable {
@@ -598,7 +604,9 @@ enum DataExportService {
                     accountId: $0.account?.id,
                     destinationAccountId: $0.destinationAccount?.id,
                     categoryId: $0.category?.id,
-                    debtId: $0.debtId
+                    debtId: $0.debtId,
+                    earlyRepaymentCost: $0.earlyRepaymentCost,
+                    installmentBeforeRepayment: $0.installmentBeforeRepayment
                 )
             },
             investmentSnapshots: snapshot.investmentSnapshots.map {
@@ -726,6 +734,8 @@ enum DataExportService {
             hasher.combine(movement.destinationAccountId)
             hasher.combine(movement.categoryId)
             hasher.combine(movement.debtId)
+            hasher.combine(movement.earlyRepaymentCost)
+            hasher.combine(movement.installmentBeforeRepayment)
         }
 
         let snapshots = raw.investmentSnapshots.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -890,7 +900,9 @@ enum DataExportService {
                     accountId: $0.accountId,
                     destinationAccountId: $0.destinationAccountId,
                     categoryId: $0.categoryId,
-                    debtId: $0.debtId
+                    debtId: $0.debtId,
+                    earlyRepaymentCost: $0.earlyRepaymentCost,
+                    installmentBeforeRepayment: $0.installmentBeforeRepayment
                 )
             },
             investmentSnapshots: raw.investmentSnapshots.sorted { $0.id.uuidString < $1.id.uuidString }.map {

@@ -24,6 +24,8 @@ nonisolated enum DebtCalculator {
     struct Payment: Equatable, Sendable {
         let scheduledDate: Date
         let amount: Decimal
+        /// Una amortización: baja solo capital y no cuenta como la cuota del mes.
+        var isEarlyRepayment = false
     }
 
     struct Installment: Equatable, Sendable, Identifiable {
@@ -199,6 +201,81 @@ nonisolated enum DebtCalculator {
         return roundedToCents(principal)
     }
 
+    /// Cómo queda el préstamo antes y después de adelantar capital.
+    struct EarlyRepayment: Equatable, Sendable {
+        let before: Summary
+        let after: Summary
+        /// La cuota a partir de ahora. Solo cambia si se pide pagar menos cada mes.
+        let installmentAmount: Decimal
+
+        var savedInterest: Decimal { max(before.remainingInterest - after.remainingInterest, 0) }
+    }
+
+    /// Con la misma cuota se termina antes; con `lowersInstallment` se mantienen los meses y baja la cuota.
+    /// Una cuota final más alta que las demás se respeta al recalcular la cuota.
+    static func earlyRepayment(
+        of principal: Decimal,
+        on date: Date,
+        lowersInstallment: Bool,
+        terms: Terms,
+        payments: [Payment],
+        now: Date,
+        calendar: Calendar
+    ) -> EarlyRepayment {
+        let before = summary(terms: terms, payments: payments, now: now, calendar: calendar)
+        let payments = payments + [Payment(scheduledDate: date, amount: principal, isEarlyRepayment: true)]
+        var terms = terms
+        var after = summary(terms: terms, payments: payments, now: now, calendar: calendar)
+        if lowersInstallment, !after.isPaidOff, let last = before.lastInstallment {
+            terms.installmentAmount = levelInstallment(
+                principal: after.remainingPrincipal,
+                annualRate: terms.annualRate,
+                count: before.schedule.count,
+                finalAmount: last.amount > terms.installmentAmount * Decimal(string: "1.1")! ? last.amount : nil
+            )
+            after = summary(terms: terms, payments: payments, now: now, calendar: calendar)
+        }
+        return EarlyRepayment(before: before, after: after, installmentAmount: terms.installmentAmount)
+    }
+
+    /// Intereses de los días pasados desde la última cuota, que el banco cobra al cancelar.
+    static func accruedInterest(
+        on principal: Decimal,
+        annualRate: Decimal,
+        nextPaymentDate: Date,
+        until date: Date,
+        calendar: Calendar
+    ) -> Decimal {
+        guard principal > 0, annualRate > 0,
+              let last = calendar.date(byAdding: .month, value: -1, to: calendar.startOfDay(for: nextPaymentDate)),
+              let days = calendar.dateComponents([.day], from: last, to: calendar.startOfDay(for: date)).day
+        else { return 0 }
+        return roundedToCents(principal * annualRate * Decimal(min(max(days, 0), 31)) / 36500)
+    }
+
+    static func percentage(_ rate: Decimal, of amount: Decimal) -> Decimal {
+        roundedToCents(amount * rate / 100)
+    }
+
+    /// Cuota constante que liquida `principal` en `count` meses.
+    private static func levelInstallment(
+        principal: Decimal,
+        annualRate: Decimal,
+        count: Int,
+        finalAmount: Decimal?
+    ) -> Decimal {
+        let rate = (annualRate as NSDecimalNumber).doubleValue / 1200
+        let balance = (principal as NSDecimalNumber).doubleValue
+        func installment(_ balance: Double, _ count: Int) -> Double {
+            rate > 0 ? balance * rate / (1 - pow(1 + rate, -Double(count))) : balance / Double(count)
+        }
+        if let finalAmount, count > 1 {
+            let today = (finalAmount as NSDecimalNumber).doubleValue * pow(1 + rate, -Double(count))
+            if balance > today { return roundedToCents(Decimal(installment(balance - today, count - 1))) }
+        }
+        return roundedToCents(Decimal(installment(balance, max(count, 1))))
+    }
+
     /// Lo que queda tras cada cuota confirmada y los meses que ya están pagados.
     private static func confirmedBalances(
         terms: Terms,
@@ -208,13 +285,22 @@ nonisolated enum DebtCalculator {
         let start = calendar.startOfDay(for: terms.nextPaymentDate)
         // Lo anterior a la próxima cuota ya está incluido en el dato del banco.
         let applied = payments
-            .filter { $0.amount > 0 && calendar.startOfDay(for: $0.scheduledDate) >= start }
+            .filter {
+                $0.amount > 0 && ($0.isEarlyRepayment || calendar.startOfDay(for: $0.scheduledDate) >= start)
+            }
             .sorted { $0.scheduledDate < $1.scheduledDate }
 
         var balance = max(terms.outstandingPrincipal, 0)
         var balances: [BalancePoint] = []
         var paidMonths: Set<Int> = []
         for payment in applied {
+            if payment.isEarlyRepayment {
+                // Dos puntos el mismo día para que la gráfica baje de golpe.
+                balances.append(BalancePoint(date: payment.scheduledDate, balance: balance))
+                balance = max(balance - payment.amount, 0)
+                balances.append(BalancePoint(date: payment.scheduledDate, balance: balance))
+                continue
+            }
             // Un segundo pago en el mismo mes ya no devenga otra mensualidad de interés.
             let isNewMonth = paidMonths.insert(monthIndex(payment.scheduledDate, calendar)).inserted
             let interest = isNewMonth ? monthlyInterest(on: balance, annualRate: terms.annualRate) : 0
@@ -233,7 +319,9 @@ nonisolated enum DebtCalculator {
     ) -> Evolution {
         var paid = estimatedHistory(terms: terms, calendar: calendar)
         let estimatedUntil = paid.count > 1 ? paid.last?.date : nil
+        let start = paid.last?.date ?? .distantPast
         paid += confirmedBalances(terms: terms, payments: payments, calendar: calendar).balances
+            .map { BalancePoint(date: max($0.date, start), balance: $0.balance) }
         if summary.isPaidOff, let last = paid.popLast() {
             paid.append(BalancePoint(date: last.date, balance: 0))
         }
