@@ -31,6 +31,9 @@ final class Debt {
     /// Valor estimado del bien financiado, actualizado a mano.
     var assetValue: Decimal?
     var notes: String
+    /// Cuándo se corrigió `outstandingPrincipal` con el dato del banco. Las amortizaciones
+    /// apuntadas antes ya están incluidas en él.
+    var principalSetAt: Date?
     var createdAt: Date
     var updatedAt: Date
 
@@ -82,6 +85,7 @@ nonisolated struct DebtDTO: Codable, Sendable, Hashable {
     let earlyRepaymentFeeRate: Decimal?
     let assetValue: Decimal?
     let notes: String
+    let principalSetAt: Date?
     let createdAt: Date
     let updatedAt: Date
 
@@ -100,6 +104,7 @@ nonisolated struct DebtDTO: Codable, Sendable, Hashable {
         earlyRepaymentFeeRate = debt.earlyRepaymentFeeRate
         assetValue = debt.assetValue
         notes = debt.notes
+        principalSetAt = debt.principalSetAt
         createdAt = debt.createdAt
         updatedAt = debt.updatedAt
     }
@@ -121,6 +126,7 @@ nonisolated struct DebtDTO: Codable, Sendable, Hashable {
             notes: notes
         )
         debt.id = id
+        debt.principalSetAt = principalSetAt
         debt.createdAt = createdAt
         debt.updatedAt = updatedAt
         return debt

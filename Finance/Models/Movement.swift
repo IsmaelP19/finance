@@ -21,6 +21,10 @@ final class Movement {
     var recurringRuleId: UUID?
     /// Deuda que reduce este pago. Se conserva aunque cambie o desaparezca su regla.
     var debtId: UUID?
+    /// Solo en una amortización: comisión e intereses incluidos en `amount`, que no bajan la deuda.
+    var earlyRepaymentCost: Decimal?
+    /// La cuota que había antes, si la amortización la bajó. Sirve para recuperarla al borrarla.
+    var installmentBeforeRepayment: Decimal?
     var recurringScheduledAt: Date?
     var personalAmount: Decimal?
     var reimbursementForId: UUID?
@@ -56,6 +60,16 @@ final class Movement {
     var isSharedExpense: Bool {
         guard let normalizedPersonalAmount else { return false }
         return normalizedPersonalAmount < amount
+    }
+
+    /// Dinero adelantado de una deuda, además de las cuotas.
+    var isEarlyRepayment: Bool {
+        type == .expense && debtId != nil && earlyRepaymentCost != nil
+    }
+
+    /// Lo que este pago baja la deuda si es una amortización.
+    var earlyRepaymentPrincipal: Decimal {
+        max(amount - (earlyRepaymentCost ?? 0), 0)
     }
 
     var isReimbursementIncome: Bool {
@@ -155,6 +169,8 @@ nonisolated struct MovementDTO: Codable, Sendable {
     let destinationAccountId: UUID?
     let categoryId: UUID?
     let debtId: UUID?
+    let earlyRepaymentCost: Decimal?
+    let installmentBeforeRepayment: Decimal?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -174,6 +190,8 @@ nonisolated struct MovementDTO: Codable, Sendable {
         case destinationAccountId
         case categoryId
         case debtId
+        case earlyRepaymentCost
+        case installmentBeforeRepayment
     }
 
     init(from movement: Movement) {
@@ -194,6 +212,8 @@ nonisolated struct MovementDTO: Codable, Sendable {
         self.destinationAccountId = movement.destinationAccount?.id
         self.categoryId = movement.category?.id
         self.debtId = movement.debtId
+        self.earlyRepaymentCost = movement.earlyRepaymentCost
+        self.installmentBeforeRepayment = movement.installmentBeforeRepayment
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +235,8 @@ nonisolated struct MovementDTO: Codable, Sendable {
         destinationAccountId = try container.decodeIfPresent(UUID.self, forKey: .destinationAccountId)
         categoryId = try container.decodeIfPresent(UUID.self, forKey: .categoryId)
         debtId = try container.decodeIfPresent(UUID.self, forKey: .debtId)
+        earlyRepaymentCost = try container.decodeIfPresent(Decimal.self, forKey: .earlyRepaymentCost)
+        installmentBeforeRepayment = try container.decodeIfPresent(Decimal.self, forKey: .installmentBeforeRepayment)
     }
 
     func toModel() -> Movement {
@@ -235,6 +257,8 @@ nonisolated struct MovementDTO: Codable, Sendable {
         )
         movement.id = id
         movement.debtId = debtId
+        movement.earlyRepaymentCost = earlyRepaymentCost
+        movement.installmentBeforeRepayment = installmentBeforeRepayment
         movement.createdAt = createdAt
         movement.updatedAt = updatedAt
         return movement

@@ -94,6 +94,81 @@ struct DebtTests {
         #expect(schedule.allSatisfy { $0.interest == 0 })
     }
 
+    @Test func evolutionJoinsTheEstimatedPastTheConfirmedPaymentsAndTheSchedule() throws {
+        let evolution = evolve(payments: [payment(2027, 1, "234.85")])
+
+        // 60 cuotas, 48 por pagar: empieza 13 meses antes de la próxima.
+        #expect(evolution.paid.first == .init(date: day(2025, 12, 5), balance: 12_000))
+        #expect(evolution.estimatedUntil == day(2026, 12, 5))
+        #expect(evolution.paid.count == 14)
+        #expect(evolution.paid[12] == .init(date: day(2026, 12, 5), balance: 10_000))
+        #expect(evolution.paid.last == .init(date: day(2027, 1, 5), balance: decimal("9815.15")))
+        #expect(evolution.pending.first == evolution.paid.last)
+        #expect(evolution.pending.count == 48)
+        #expect(evolution.pending.last == .init(date: day(2030, 12, 5), balance: 0))
+        let all = evolution.paid + evolution.pending.dropFirst()
+        #expect(zip(all, all.dropFirst()).allSatisfy { $0.date < $1.date && $0.balance > $1.balance })
+    }
+
+    @Test func installmentDatesAndInterestAreEnoughToKnowTheLoan() throws {
+        // 10.000 € al 6 % en 48 cuotas son 234,85 €; con la cuota redondeada sale casi lo mismo.
+        let terms = try #require(complete(next: day(2027, 1, 5)))
+        #expect(abs((terms.initialAmount ?? 0) - 10_000) < 1)
+        #expect(terms.outstandingPrincipal == terms.initialAmount)
+        #expect(terms.totalInstallments == 48)
+
+        // Un año después quedan 36 cuotas y la última sale igual que las demás.
+        let later = try #require(complete(next: day(2028, 1, 5)))
+        #expect(later.initialAmount == terms.initialAmount)
+        let schedule = DebtCalculator.schedule(
+            principal: later.outstandingPrincipal, annualRate: 6, installmentAmount: later.installmentAmount,
+            dates: DebtCalculator.paymentDates(from: later.nextPaymentDate, through: later.finalPaymentDate, calendar: calendar)
+        )
+        #expect(schedule.count == 36)
+        #expect(abs((schedule.last?.amount ?? 0) - later.installmentAmount) < 1)
+    }
+
+    @Test func theLoanedAmountMovesTheDifferenceToTheLastInstallment() throws {
+        let terms = try #require(complete(next: day(2027, 2, 5), initial: 12_000))
+        #expect(terms.initialAmount == 12_000)
+        // 12.000 € + 60 € de intereses − 234,85 €.
+        #expect(terms.outstandingPrincipal == decimal("11825.15"))
+    }
+
+    @Test func theBankBalanceWinsAndGivesTheLoanedAmount() throws {
+        let terms = try #require(complete(next: day(2028, 1, 5), outstanding: 9_000))
+        #expect(terms.outstandingPrincipal == 9_000)
+        let back = try #require(complete(next: day(2028, 1, 5), initial: terms.initialAmount))
+        #expect(abs(back.outstandingPrincipal - 9_000) < decimal("0.1"))
+    }
+
+    @Test func interestFreeAndOutOfRangeLoans() throws {
+        #expect(complete(next: day(2028, 1, 5), rate: 0)?.initialAmount == decimal("11272.8"))
+        #expect(complete(next: day(2028, 1, 5), rate: 0)?.outstandingPrincipal == decimal("8454.6"))
+        #expect(complete(next: day(2031, 1, 5)) == nil)
+        #expect(complete(next: day(2026, 12, 5)) == nil)
+        #expect(complete(next: day(2028, 1, 5), initial: 1_000)?.outstandingPrincipal == 0)
+    }
+
+    @Test func evolutionWithoutTheOriginalLoanStartsAtTheKnownBalance() {
+        let evolution = evolve(payments: [], initialAmount: nil)
+        #expect(evolution.estimatedUntil == nil)
+        #expect(evolution.paid == [.init(date: day(2026, 12, 5), balance: 10_000)])
+        #expect(evolution.pending.count == 49)
+    }
+
+    @Test func evolutionOfAPaidOffInterestFreeLoanEndsAtZero() {
+        let dates = DebtCalculator.paymentDates(
+            from: day(2027, 1, 5), through: day(2030, 12, 5), calendar: calendar
+        )
+        let evolution = evolve(
+            payments: dates.map { .init(scheduledDate: $0, amount: decimal("208.33")) }, annualRate: 0
+        )
+        #expect(evolution.paid[6].balance == 11_000)
+        #expect(evolution.paid.last?.balance == 0)
+        #expect(evolution.pending.isEmpty)
+    }
+
     @Test func endOfMonthPaymentsKeepTheirDay() {
         let dates = DebtCalculator.paymentDates(
             from: day(2027, 2, 28), through: day(2027, 5, 31), calendar: calendar
@@ -187,6 +262,150 @@ struct DebtTests {
         #expect(DebtService.netWorth(accountsBalance: 1000, debts: [], rules: [], movements: []).total == 1000)
     }
 
+    // MARK: - Amortizaciones
+
+    @Test func repayingPartOfTheDebtFinishesEarlier() throws {
+        let store = try makeStore()
+        let movement = try repay(store, "2000", cost: "20")
+
+        #expect(movement.amount == 2020)
+        #expect(store.account.balance == -1020)
+        let after = try summary(store)
+        // La comisión no baja la deuda.
+        #expect(after.remainingPrincipal == 8000)
+        #expect(after.nextInstallment?.amount == decimal("234.85"))
+        #expect(after.schedule.count == 38)
+        #expect(after.nextInstallment?.date == day(2027, 1, 5))
+        #expect(store.rule.endDate == after.lastInstallment?.date)
+        #expect(movement.installmentBeforeRepayment == nil)
+
+        try undo(movement, in: store)
+        #expect(try summary(store).remainingPrincipal == 10_000)
+        #expect(store.rule.endDate == day(2030, 12, 5))
+    }
+
+    @Test func theLastInstallmentIsConfirmedWithWhatIsLeft() throws {
+        let store = try makeStore()
+        _ = try repay(store, "9700", cost: "0")
+        // Quedan 300 €: una cuota normal y otra de 66,98 €.
+        func due(_ month: Int) -> Decimal {
+            DebtService.amountDue(for: store.rule, on: day(2027, month, 5), in: store.context)
+        }
+        #expect(due(1) == decimal("234.85"))
+        #expect(due(2) == decimal("66.98"))
+        _ = try confirm(store.rule, in: store.context, amount: "234.85", applyToFuture: false)
+        #expect(due(2) == decimal("66.98"))
+        _ = try confirm(store.rule, in: store.context, amount: "66.98", applyToFuture: false, month: 2)
+        #expect(try summary(store).isPaidOff)
+    }
+
+    @Test func repayingToLowerTheInstallmentKeepsTheEndDateAndPastPayments() throws {
+        let store = try makeStore()
+        _ = try confirm(store.rule, in: store.context, amount: "234.85", applyToFuture: false)
+        let movement = try repay(store, "2000", cost: "0", lowersInstallment: true, on: day(2027, 1, 10))
+
+        let rules = try store.context.fetch(FetchDescriptor<RecurringMovement>())
+        let after = try summary(store)
+        #expect(after.remainingPrincipal == decimal("7815.15"))
+        #expect(after.schedule.count == 47)
+        #expect(after.lastInstallment?.date == day(2030, 12, 5))
+        // 7.815,15 € al 6 % en 47 meses.
+        #expect(DebtService.currentInstallment(of: store.debt, rules: rules) == 187)
+        #expect(abs((after.lastInstallment?.amount ?? 0) - 187) < 1)
+        #expect(rules.contains { !$0.isActive && $0.amount == decimal("234.85") })
+
+        try undo(movement, in: store)
+        #expect(DebtService.currentInstallment(
+            of: store.debt, rules: try store.context.fetch(FetchDescriptor<RecurringMovement>())
+        ) == decimal("234.85"))
+        #expect(try summary(store).remainingPrincipal == decimal("9815.15"))
+    }
+
+    @Test func undoingAnOldRepaymentKeepsTheLaterInstallment() throws {
+        let store = try makeStore()
+        let first = try repay(store, "2000", cost: "0", lowersInstallment: true)
+        let second = try repay(store, "1000", cost: "0", lowersInstallment: true)
+        let current = store.debt.installmentAmount
+
+        try undo(first, in: store)
+        #expect(store.debt.installmentAmount == current)
+        #expect(second.installmentBeforeRepayment == decimal("234.85"))
+        try undo(second, in: store)
+        #expect(store.debt.installmentAmount == decimal("234.85"))
+        #expect(store.rule.amount == decimal("234.85"))
+    }
+
+    @Test func repayingEverythingClosesTheDebtAndCanBeUndone() throws {
+        let store = try makeStore()
+        let movement = try repay(store, "10000", cost: "125")
+
+        let after = try summary(store)
+        #expect(after.isPaidOff)
+        #expect(after.schedule.isEmpty)
+        #expect(!store.rule.isActive)
+        #expect(store.rule.endDate == day(2027, 1, 4))
+
+        try undo(movement, in: store)
+        #expect(try summary(store).remainingPrincipal == 10_000)
+        #expect(store.rule.isActive)
+        #expect(store.rule.endDate == day(2030, 12, 5))
+    }
+
+    @Test func aHigherFinalInstallmentIsKeptWhenLoweringTheRest() {
+        let terms = DebtCalculator.Terms(
+            outstandingPrincipal: 10_800, annualRate: decimal("6.5"), installmentAmount: 230,
+            nextPaymentDate: day(2027, 1, 5), finalPaymentDate: day(2030, 12, 5)
+        )
+        func plan(_ principal: Decimal, lowers: Bool) -> DebtCalculator.EarlyRepayment {
+            DebtCalculator.earlyRepayment(
+                of: principal, on: day(2027, 1, 1), lowersInstallment: lowers, terms: terms,
+                payments: [], now: day(2027, 1, 1), calendar: calendar
+            )
+        }
+        let lower = plan(2000, lowers: true)
+        #expect(lower.installmentAmount < 230)
+        #expect(abs((lower.after.lastInstallment?.amount ?? 0) - (lower.before.lastInstallment?.amount ?? 0)) < 1)
+        #expect(lower.savedInterest > 0)
+
+        // Con la misma cuota, primero baja la última.
+        let shorter = plan(500, lowers: false)
+        #expect(shorter.after.schedule.count == 48)
+        #expect((shorter.after.lastInstallment?.amount ?? 0) < (shorter.before.lastInstallment?.amount ?? 0))
+        #expect(plan(5000, lowers: false).after.schedule.count < 48)
+    }
+
+    @Test func correctingTheBalanceWithTheBankIncludesEarlierRepayments() throws {
+        let store = try makeStore()
+        _ = try repay(store, "2000", cost: "0")
+        store.debt.outstandingPrincipal = 7990
+        store.debt.principalSetAt = Date()
+        #expect(try summary(store).remainingPrincipal == 7990)
+
+        _ = try repay(store, "1000", cost: "0")
+        #expect(try summary(store).remainingPrincipal == 6990)
+    }
+
+    @Test func interestUntilTheSettlementDayAndPercentageFee() {
+        func interest(_ rate: Decimal, until date: Date) -> Decimal {
+            DebtCalculator.accruedInterest(
+                on: 10_000, annualRate: rate, nextPaymentDate: day(2027, 2, 5), until: date, calendar: calendar
+            )
+        }
+        // 15 días de 10.000 € al 6 %.
+        #expect(interest(6, until: day(2027, 1, 20)) == decimal("24.66"))
+        #expect(interest(6, until: day(2026, 12, 1)) == 0)
+        #expect(interest(0, until: day(2027, 1, 20)) == 0)
+        #expect(DebtCalculator.percentage(decimal("0.5"), of: decimal("2879.61")) == decimal("14.4"))
+    }
+
+    @Test func evolutionDropsOnTheRepaymentDay() {
+        let evolution = evolve(payments: [
+            .init(scheduledDate: day(2026, 12, 20), amount: 2000, isEarlyRepayment: true), payment(2027, 1, "234.85")
+        ])
+        #expect(evolution.paid.suffix(3).map(\.balance) == [10_000, 8000, decimal("7805.15")])
+        #expect(zip(evolution.paid, evolution.paid.dropFirst()).allSatisfy { $0.date <= $1.date })
+    }
+
     // MARK: - Copias
 
     @Test func backupRestoresTheDebtWithItsLinks() throws {
@@ -194,6 +413,10 @@ struct DebtTests {
         store.debt.assetValue = 8000
         store.debt.annualEquivalentRate = decimal("6.1678")
         _ = try confirm(store.rule, in: store.context, amount: "234.85", applyToFuture: false)
+        store.debt.principalSetAt = day(2026, 1, 1)
+        _ = try repay(store, "1000", cost: "10")
+        let expected = try summary(store).remainingPrincipal
+        #expect(expected < 9000)
         let url = try export(store.context)
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -207,7 +430,10 @@ struct DebtTests {
         #expect(debt.id == store.debt.id)
         #expect(debt.annualEquivalentRate == decimal("6.1678"))
         #expect(debt.assetValue == 8000)
-        #expect(try summary(debt, in: restored).remainingPrincipal == decimal("9815.15"))
+        #expect(debt.principalSetAt == store.debt.principalSetAt)
+        let repayment = try #require(try restored.fetch(FetchDescriptor<Movement>()).first(where: \.isEarlyRepayment))
+        #expect(repayment.earlyRepaymentCost == 10)
+        #expect(try summary(debt, in: restored).remainingPrincipal == expected)
 
         // Sumar la misma copia no duplica la deuda.
         let merge = try DataExportService.importData(
@@ -216,7 +442,7 @@ struct DebtTests {
         #expect(merge.conflicts.debts == 1)
         #expect(merge.imported.debts == 0)
         #expect(try restored.fetchCount(FetchDescriptor<Debt>()) == 1)
-        #expect(try summary(debt, in: restored).remainingPrincipal == decimal("9815.15"))
+        #expect(try summary(debt, in: restored).remainingPrincipal == expected)
     }
 
     @Test func backupsWithoutDebtsStillImport() throws {
@@ -297,6 +523,26 @@ struct DebtTests {
         )
     }
 
+    private func repay(
+        _ store: Store, _ principal: String, cost: String, lowersInstallment: Bool = false, on date: Date? = nil
+    ) throws -> Movement {
+        try DebtService.repayEarly(
+            store.debt, principal: decimal(principal), cost: decimal(cost), lowersInstallment: lowersInstallment,
+            on: date ?? day(2027, 1, 1), account: store.account, category: nil, currencyCode: "EUR",
+            in: store.context, now: day(2027, 1, 1)
+        )
+    }
+
+    private func undo(_ movement: Movement, in store: Store) throws {
+        DebtService.undoEarlyRepayment(
+            movement, debts: [store.debt],
+            rules: try store.context.fetch(FetchDescriptor<RecurringMovement>()),
+            movements: try store.context.fetch(FetchDescriptor<Movement>())
+        )
+        store.context.delete(movement)
+        try store.context.save()
+    }
+
     private func export(_ context: ModelContext) throws -> URL {
         let data = try DataExportService.fetchSnapshot(in: context)
         let url = try DataExportService.exportData(
@@ -334,6 +580,30 @@ struct DebtTests {
             ),
             payments: payments, now: now ?? day(2027, 1, 1), calendar: calendar
         )
+    }
+
+    private func complete(
+        next: Date, rate: Decimal = 6, initial: Decimal? = nil, outstanding: Decimal? = nil
+    ) -> DebtCalculator.Terms? {
+        DebtCalculator.completedTerms(
+            installmentAmount: decimal("234.85"), annualRate: rate,
+            firstPaymentDate: day(2027, 1, 5), nextPaymentDate: next, finalPaymentDate: day(2030, 12, 5),
+            initialAmount: initial, outstandingPrincipal: outstanding, calendar: calendar
+        )
+    }
+
+    private func evolve(
+        payments: [DebtCalculator.Payment], annualRate: Decimal = 6, initialAmount: Decimal? = 12_000
+    ) -> DebtCalculator.Evolution {
+        let terms = DebtCalculator.Terms(
+            outstandingPrincipal: 10_000, annualRate: annualRate, installmentAmount: decimal("234.85"),
+            nextPaymentDate: day(2027, 1, 5), finalPaymentDate: day(2030, 12, 5),
+            initialAmount: initialAmount, totalInstallments: 60
+        )
+        let summary = DebtCalculator.summary(
+            terms: terms, payments: payments, now: day(2027, 1, 1), calendar: calendar
+        )
+        return DebtCalculator.evolution(terms: terms, payments: payments, summary: summary, calendar: calendar)
     }
 
     private func payment(_ year: Int, _ month: Int, _ amount: String) -> DebtCalculator.Payment {

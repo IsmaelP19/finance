@@ -40,13 +40,15 @@ private struct RecurringCalendarOccurrence: Identifiable {
     let dueDate: Date
     let confirmedMovement: Movement?
     let isSkipped: Bool
+    /// Solo en las cuotas de una deuda, donde la última puede ser distinta.
+    var amountDue: Decimal?
 
     var isConfirmed: Bool {
         confirmedMovement != nil
     }
 
     var effectiveAmount: Decimal {
-        confirmedMovement?.amount ?? rule.amount
+        confirmedMovement?.amount ?? amountDue ?? rule.amount
     }
 
     var id: String {
@@ -366,7 +368,7 @@ struct RecurringCalendarView: View {
         RecurringOccurrenceAmountEditor(
             concept: occurrence.rule.concept,
             scheduledDate: occurrence.dueDate,
-            suggestedAmount: occurrence.rule.amount,
+            suggestedAmount: occurrence.effectiveAmount,
             currencyCode: appCurrencyCode
         ) { amount, applyToFuture in
             try confirmOccurrenceWithAmount(
@@ -575,7 +577,10 @@ struct RecurringCalendarView: View {
                             rule: rule,
                             dueDate: dueDate,
                             confirmedMovement: confirmedMovement,
-                            isSkipped: skipped
+                            isSkipped: skipped,
+                            amountDue: rule.debtId == nil || confirmedMovement != nil
+                                ? nil
+                                : DebtService.amountDue(for: rule, on: dueDate, in: modelContext)
                         )
                     )
                 }
@@ -635,7 +640,7 @@ struct RecurringCalendarView: View {
 
     private func confirmOccurrenceImmediately(_ occurrence: RecurringCalendarOccurrence) {
         do {
-            try confirmOccurrenceWithAmount(occurrence, amount: occurrence.rule.amount, applyToFuture: false)
+            try confirmOccurrenceWithAmount(occurrence, amount: occurrence.effectiveAmount, applyToFuture: false)
         } catch {
             actionAlertMessage = "No se pudo confirmar el movimiento recurrente: \(error.localizedDescription)"
             showingActionAlert = true

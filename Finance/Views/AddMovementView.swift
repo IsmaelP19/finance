@@ -1090,6 +1090,14 @@ struct AddMovementView: View {
 
         recordSaveDiagnostic("parse_amount_after", accountID: selectedAccount.id, categoryID: selectedCategory?.id)
 
+        // El importe decide cuánto baja la deuda y cómo quedan sus cuotas.
+        if let movementToEdit, movementToEdit.isEarlyRepayment,
+           movementToEdit.amount != amount || movementType != .expense {
+            validationMessage = "Es una amortización de una deuda. Para cambiar el importe, bórrala y vuelve a añadirla desde la deuda."
+            showingValidationAlert = true
+            return
+        }
+
         let personalAmountForStats: Decimal?
         if movementType == .expense && isSharedExpense && canConfigureOwnershipFields {
             if !resolveAmountExpression(expression: &personalAmountExpression, amount: &personalAmountText) {

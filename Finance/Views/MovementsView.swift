@@ -592,7 +592,7 @@ struct MovementsView: View {
             RecurringOccurrenceAmountEditor(
                 concept: pending.rule.concept,
                 scheduledDate: pending.dueDate,
-                suggestedAmount: pending.rule.amount,
+                suggestedAmount: amountDue(pending),
                 currencyCode: appCurrencyCode
             ) { amount, applyToFuture in
                 try confirmPendingRecurring(
@@ -685,6 +685,7 @@ struct MovementsView: View {
     private func pendingRecurringRow(_ pending: PendingRecurringMovement) -> some View {
         PendingRecurringMovementRowView(
             pending: pending,
+            amount: amountDue(pending),
             currencyCode: appCurrencyCode,
             hideBalances: hideBalances
         )
@@ -878,8 +879,16 @@ struct MovementsView: View {
                 account.updatedAt = Date()
             }
             RecurringMovementService.skipAutomaticOccurrence(of: movement, rules: recurringMovements)
-            modelContext.delete(movement)
             do {
+                if movement.isEarlyRepayment {
+                    DebtService.undoEarlyRepayment(
+                        movement,
+                        debts: try modelContext.fetch(FetchDescriptor<Debt>()),
+                        rules: try modelContext.fetch(FetchDescriptor<RecurringMovement>()),
+                        movements: try modelContext.fetch(FetchDescriptor<Movement>())
+                    )
+                }
+                modelContext.delete(movement)
                 _ = try MovementBalanceService.rebuild(in: modelContext)
                 try modelContext.save()
             } catch {
@@ -1518,9 +1527,13 @@ struct MovementsView: View {
         }
     }
 
+    private func amountDue(_ pending: PendingRecurringMovement) -> Decimal {
+        DebtService.amountDue(for: pending.rule, on: pending.dueDate, in: modelContext)
+    }
+
     private func confirmPendingRecurringImmediately(_ pending: PendingRecurringMovement) {
         do {
-            try confirmPendingRecurring(pending, amount: pending.rule.amount, applyToFuture: false)
+            try confirmPendingRecurring(pending, amount: amountDue(pending), applyToFuture: false)
         } catch {
             pendingAlertMessage = "No se pudo confirmar el movimiento recurrente: \(error.localizedDescription)"
             showingPendingAlert = true
@@ -2107,6 +2120,7 @@ private struct PendingRecurringMovementRowView: View {
     }()
 
     let pending: PendingRecurringMovement
+    let amount: Decimal
     let currencyCode: String
     let hideBalances: Bool
 
@@ -2129,7 +2143,7 @@ private struct PendingRecurringMovementRowView: View {
             category: pending.rule.category,
             concept: pending.rule.concept,
             detail: Text("\(status) · \(pending.rule.accountsText)"),
-            amount: pending.rule.amount,
+            amount: amount,
             currencyCode: currencyCode,
             hideBalances: hideBalances
         )

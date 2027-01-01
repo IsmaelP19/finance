@@ -2,6 +2,13 @@
 
 Lo que ve quien instala Finance en SideStore o SideInstaller. Una sección por cada `AppVersion.current`, la más nueva arriba, con frases cortas y sin términos técnicos. `scripts/update_sidestore_source.py` las lleva a la fuente y a la GitHub Release; si una versión no se publicó, sus cambios se suman a la siguiente que sí.
 
+## 0.7.137
+
+- El detalle de cada deuda tiene una gráfica de cómo baja, desde que la pediste hasta la última cuota.
+- En las cuotas pendientes ves cuánto de lo que pagas baja la deuda y cuánto son intereses.
+- Para añadir una deuda basta con la cuota, el primer y el último pago y el interés. Lo que pediste y lo que te queda se calculan solos.
+- Puedes amortizar una parte o toda la deuda, con la comisión en porcentaje o en importe. Eliges terminar antes o pagar menos al mes.
+
 ## 0.7.136
 
 - En el detalle del presupuesto puedes deslizar para ver los meses anteriores, con su gráfica y sus categorías.
