@@ -26,7 +26,8 @@ private enum QuickExpenseSheet: Identifiable {
 struct CategoryMovementNavigationRequest: Equatable {
     enum Scope: Equatable {
         case all
-        case currentMonthExpenses
+        /// Gastos del mes al que pertenece la fecha.
+        case expenses(month: Date)
     }
 
     let id = UUID()
@@ -87,10 +88,10 @@ struct ContentView: View {
     private func tabContent(pendingRecurringCount: Int) -> some View {
         TabView(selection: $selectedTab) {
             StableTabContent {
-                ChartsView(onSelectBudgetCategoryMovements: { categoryID in
+                ChartsView(onSelectBudgetCategoryMovements: { categoryID, month in
                     categoryMovementNavigationRequest = CategoryMovementNavigationRequest(
                         categoryID: categoryID,
-                        scope: .currentMonthExpenses
+                        scope: .expenses(month: month)
                     )
                     selectedTab = .movements
                 })

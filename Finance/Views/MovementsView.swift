@@ -936,9 +936,15 @@ struct MovementsView: View {
         case .all:
             targetType = .all
             targetDate = .all
-        case .currentMonthExpenses:
+        case .expenses(let month):
             targetType = .expense
-            targetDate = .currentMonth
+            if calendar.isDate(month, equalTo: Date(), toGranularity: .month) {
+                targetDate = .currentMonth
+            } else {
+                targetDate = .customMonth
+                selectedMonth = calendar.component(.month, from: month)
+                selectedYear = calendar.component(.year, from: month)
+            }
         }
 
         let targetSelection = MovementFilterSelection(
