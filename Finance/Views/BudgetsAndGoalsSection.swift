@@ -18,19 +18,19 @@ struct BudgetsSection: View {
     let budgets: [Budget]
     let movements: [Movement]
     let currencyCode: String
-    let onSelectCategoryMovements: (UUID) -> Void
+    let onSelectCategoryMovements: (UUID, Date) -> Void
 
     @State private var showingAddBudget = false
-    @State private var showingDetail = false
+    @State private var detailMonths: BudgetMonths?
     @State private var deletesOnDismiss = false
 
-    private var budget: Budget? { budgets.first }
+    private var budget: Budget? { BudgetHistory.current(in: budgets) }
 
     var body: some View {
         FinanceBlock("Presupuesto") {
             if let budget {
                 Button {
-                    showingDetail = true
+                    detailMonths = BudgetMonths(movements: movements, budgets: budgets)
                 } label: {
                     BudgetSummary(
                         forecast: BudgetService.forecast(for: budget, movements: movements),
@@ -56,19 +56,20 @@ struct BudgetsSection: View {
             AddBudgetView()
         }
         // Se elimina al cerrar la hoja para que el detalle no lea un modelo borrado.
-        .sheet(isPresented: $showingDetail, onDismiss: deleteBudgetIfNeeded) {
+        .sheet(item: $detailMonths, onDismiss: deleteBudgetIfNeeded) { months in
             if let budget {
                 BudgetDetailView(
                     budget: budget,
-                    movements: movements,
+                    budgets: budgets,
+                    months: months,
                     currencyCode: currencyCode,
-                    onSelectCategoryMovements: { categoryID in
-                        showingDetail = false
-                        onSelectCategoryMovements(categoryID)
+                    onSelectCategoryMovements: { categoryID, month in
+                        detailMonths = nil
+                        onSelectCategoryMovements(categoryID, month)
                     },
                     onDelete: {
                         deletesOnDismiss = true
-                        showingDetail = false
+                        detailMonths = nil
                     }
                 )
             }
@@ -76,28 +77,182 @@ struct BudgetsSection: View {
     }
 
     private func deleteBudgetIfNeeded() {
-        guard deletesOnDismiss, let budget else { return }
+        guard deletesOnDismiss else { return }
         deletesOnDismiss = false
-        BudgetService.cancelAllNotifications(for: budget)
-        modelContext.delete(budget)
+        for version in budgets {
+            BudgetService.cancelAllNotifications(for: version)
+            modelContext.delete(version)
+        }
+        // Sin guardar ya, Inicio lo seguiría mostrando hasta el guardado automático.
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+        }
     }
 }
 
 // MARK: - Detalle
 
-/// Resumen del presupuesto y desglose por categoría.
+/// El presupuesto mes a mes: se abre en el actual y se desliza hacia los anteriores.
 struct BudgetDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
 
+    /// La versión vigente, la única que se edita.
     let budget: Budget
-    let movements: [Movement]
+    let budgets: [Budget]
+    let months: BudgetMonths
     let currencyCode: String
-    let onSelectCategoryMovements: (UUID) -> Void
+    let onSelectCategoryMovements: (UUID, Date) -> Void
     let onDelete: () -> Void
 
+    @State private var visibleMonth: Date?
     @State private var showingEditor = false
     @State private var showingDeleteConfirm = false
+
+    init(
+        budget: Budget,
+        budgets: [Budget],
+        months: BudgetMonths,
+        currencyCode: String,
+        onSelectCategoryMovements: @escaping (UUID, Date) -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        self.budget = budget
+        self.budgets = budgets
+        self.months = months
+        self.currencyCode = currencyCode
+        self.onSelectCategoryMovements = onSelectCategoryMovements
+        self.onDelete = onDelete
+        _visibleMonth = State(initialValue: months.currentMonth)
+    }
+
+    private var month: Date { visibleMonth ?? months.currentMonth }
+    private var showsCurrentMonth: Bool { month == months.currentMonth }
+
+    var body: some View {
+        NavigationStack {
+            pages
+                .financeGlassPageBackground()
+                .navigationTitle("Presupuesto")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        FinanceCloseButton { dismiss() }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            hideBalances.toggle()
+                        } label: {
+                            Image(systemName: hideBalances ? "eye.slash" : "eye")
+                        }
+                        .accessibilityLabel(hideBalances ? "Mostrar saldos" : "Ocultar saldos")
+
+                        // Los meses cerrados no se editan.
+                        if showsCurrentMonth {
+                            Menu {
+                                Button("Editar", systemImage: "pencil") {
+                                    showingEditor = true
+                                }
+                                Button("Eliminar", systemImage: "trash", role: .destructive) {
+                                    showingDeleteConfirm = true
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .accessibilityLabel("Opciones del presupuesto")
+                        }
+                    }
+                }
+                .sheet(isPresented: $showingEditor) {
+                    AddBudgetView(budgetToEdit: budget)
+                }
+                .alert("¿Eliminar el presupuesto?", isPresented: $showingDeleteConfirm) {
+                    Button("Eliminar", role: .destructive, action: onDelete)
+                    Button("Cancelar", role: .cancel) {}
+                } message: {
+                    Text("Se borra también el de los meses anteriores. Esta acción no se puede deshacer.")
+                }
+        }
+    }
+
+    private func monthHeader(_ month: Date) -> some View {
+        HStack(spacing: 0) {
+            Text(budgetMonthName(month, includesYear: true))
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            monthButton("Mes anterior", systemImage: "chevron.left", from: month, offset: -1)
+            monthButton("Mes siguiente", systemImage: "chevron.right", from: month, offset: 1)
+        }
+        .financePageMargins()
+    }
+
+    private func monthButton(_ label: String, systemImage: String, from month: Date, offset: Int) -> some View {
+        let index = (months.months.firstIndex(of: month) ?? 0) + offset
+        let isAvailable = months.months.indices.contains(index)
+
+        return Button {
+            withAnimation { visibleMonth = months.months[index] }
+        } label: {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isAvailable ? Color.financeAccent : Color.secondary.opacity(0.4))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(!isAvailable)
+        .accessibilityLabel(label)
+    }
+
+    private var pages: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(months.months, id: \.self) { month in
+                    BudgetMonthPage(
+                        budget: BudgetHistory.version(for: month, in: budgets) ?? budget,
+                        movements: months.movements(for: month),
+                        month: month,
+                        referenceDate: months.referenceDate(for: month),
+                        isClosed: month < months.currentMonth,
+                        currencyCode: currencyCode,
+                        onSelectCategoryMovements: { onSelectCategoryMovements($0, month) }
+                    )
+                    .safeAreaBar(edge: .top, spacing: 0) {
+                        if months.months.count > 1 {
+                            monthHeader(month)
+                        }
+                    }
+                    .scrollEdgeEffectHidden(false, for: .top)
+                    .containerRelativeFrame(.horizontal)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        // Sin esto, pasar de mes deja la barra de arriba con fondo aunque no se haya bajado.
+        .scrollEdgeEffectHidden(true, for: .top)
+        .scrollIndicators(.hidden)
+        .scrollPosition(id: $visibleMonth)
+        .defaultScrollAnchor(.trailing)
+    }
+}
+
+/// Resumen de un mes y desglose por categoría.
+private struct BudgetMonthPage: View {
+    @AppStorage(HideBalances.storageKey) private var hideBalances = false
+
+    let budget: Budget
+    let movements: [Movement]
+    let month: Date
+    let referenceDate: Date
+    let isClosed: Bool
+    let currencyCode: String
+    let onSelectCategoryMovements: (UUID) -> Void
 
     private struct CategorySpending: Identifiable {
         let id: UUID
@@ -112,7 +267,8 @@ struct BudgetDetailView: View {
     private var categories: [CategorySpending] {
         let spending = currentCategorySpending(
             movements: movements,
-            categoryIDs: Set(budget.items.compactMap { $0.category?.id })
+            categoryIDs: Set(budget.items.compactMap { $0.category?.id }),
+            asOf: referenceDate
         )
         let rows: [CategorySpending] = budget.items.compactMap { item in
             guard let category = item.category else { return nil }
@@ -130,69 +286,38 @@ struct BudgetDetailView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    summaryCard
-                    categoriesBlock
-                }
-                .padding(.vertical, 16)
-                .financePageMargins()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                summaryCard
+                categoriesBlock
             }
-            .financeGlassPageBackground()
-            .navigationTitle("Presupuesto")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    FinanceCloseButton { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        hideBalances.toggle()
-                    } label: {
-                        Image(systemName: hideBalances ? "eye.slash" : "eye")
-                    }
-                    .accessibilityLabel(hideBalances ? "Mostrar saldos" : "Ocultar saldos")
-
-                    Menu {
-                        Button("Editar", systemImage: "pencil") {
-                            showingEditor = true
-                        }
-                        Button("Eliminar", systemImage: "trash", role: .destructive) {
-                            showingDeleteConfirm = true
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .accessibilityLabel("Opciones del presupuesto")
-                }
-            }
-            .sheet(isPresented: $showingEditor) {
-                AddBudgetView(budgetToEdit: budget)
-            }
-            .alert("¿Eliminar el presupuesto?", isPresented: $showingDeleteConfirm) {
-                Button("Eliminar", role: .destructive, action: onDelete)
-                Button("Cancelar", role: .cancel) {}
-            } message: {
-                Text("Esta acción no se puede deshacer.")
-            }
+            .padding(.vertical, 16)
+            .financePageMargins()
         }
     }
 
     private var summaryCard: some View {
-        let forecast = BudgetService.forecast(for: budget, movements: movements)
+        let forecast = BudgetService.forecast(for: budget, movements: movements, asOf: referenceDate)
         let daily = forecast.recommendedDailySpend ?? 0
 
         return VStack(alignment: .leading, spacing: 12) {
             BudgetSummary(
                 forecast: forecast,
-                pace: BudgetService.pace(for: budget, movements: movements),
+                pace: BudgetService.pace(for: budget, movements: movements, asOf: referenceDate),
                 currencyCode: currencyCode,
+                closedMonth: isClosed ? month : nil,
                 chartHeight: 190,
                 showsScale: true
             )
 
-            if daily > 0, forecast.daysRemaining > 0 {
+            if !BudgetHistory.isLimitKnown(budget, for: month) {
+                Text("Ese mes tu presupuesto pudo ser otro: antes no se guardaban los cambios.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !isClosed, daily > 0, forecast.daysRemaining > 0 {
                 Divider()
                 FinanceValueRow(
                     "Puedes gastar al día",
@@ -222,7 +347,7 @@ struct BudgetDetailView: View {
                         categoryRow(item)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Muestra los gastos de esta categoría del mes actual")
+                    .accessibilityHint("Muestra los gastos de esta categoría en ese mes")
                 }
             }
         }
@@ -252,7 +377,8 @@ struct BudgetDetailView: View {
                 BudgetProgressLabels(
                     progress: item.progress,
                     remaining: item.allocated - item.spent,
-                    currencyCode: currencyCode
+                    currencyCode: currencyCode,
+                    isClosed: isClosed
                 )
                 .font(.footnote)
             }
@@ -276,6 +402,8 @@ private struct BudgetSummary: View {
     let forecast: SpendingForecast
     let pace: BudgetPace
     let currencyCode: String
+    /// Un mes ya terminado: cambia los textos a pasado.
+    var closedMonth: Date?
     var chartHeight: CGFloat = 110
     var showsScale = false
     var showsChevron = false
@@ -314,12 +442,17 @@ private struct BudgetSummary: View {
             )
             .frame(height: chartHeight)
 
-            BudgetPaceLegend(pace: pace, tint: budgetTint(progress))
+            BudgetPaceLegend(
+                pace: pace,
+                tint: budgetTint(progress),
+                monthName: closedMonth.map { budgetMonthName($0) } ?? "Este mes"
+            )
 
             BudgetProgressLabels(
                 progress: progress,
                 remaining: forecast.remainingBudget,
-                currencyCode: currencyCode
+                currencyCode: currencyCode,
+                isClosed: closedMonth != nil
             )
             .font(.subheadline)
 
@@ -344,8 +477,13 @@ private struct BudgetSummary: View {
     private var paceText: String? {
         guard let difference = pace.difference else { return nil }
         let amount = abs(difference)
-        guard amount >= 1 else { return "Llevas lo mismo que otros meses a estas alturas." }
         let direction = difference > 0 ? "más" : "menos"
+        if closedMonth != nil {
+            guard amount >= 1 else { return "Gastaste lo mismo que los meses anteriores." }
+            guard !hideBalances else { return "Gastaste \(direction) que los meses anteriores." }
+            return "Gastaste \(amount.asCurrency(code: currencyCode)) \(direction) que los meses anteriores."
+        }
+        guard amount >= 1 else { return "Llevas lo mismo que otros meses a estas alturas." }
         guard !hideBalances else { return "Llevas gastado \(direction) que otros meses a estas alturas." }
         return "Llevas \(amount.asCurrency(code: currencyCode)) \(direction) que otros meses a estas alturas."
     }
@@ -379,8 +517,14 @@ private struct BudgetProgressLabels: View {
     let progress: Double
     let remaining: Decimal
     let currencyCode: String
+    let isClosed: Bool
 
     private var remainingText: String {
+        if isClosed {
+            if remaining > 0 { return "Te sobraron \(remaining.masked(hideBalances, code: currencyCode))" }
+            if remaining < 0 { return "Te pasaste \((-remaining).masked(hideBalances, code: currencyCode))" }
+            return "Lo gastaste entero"
+        }
         if remaining > 0 { return "Te quedan \(remaining.masked(hideBalances, code: currencyCode))" }
         if remaining < 0 { return "Te has pasado \((-remaining).masked(hideBalances, code: currencyCode))" }
         return "Lo has gastado entero"
@@ -489,6 +633,7 @@ private struct BudgetPaceChart: View {
 private struct BudgetPaceLegend: View {
     let pace: BudgetPace
     let tint: Color
+    let monthName: String
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -501,7 +646,7 @@ private struct BudgetPaceLegend: View {
     }
 
     @ViewBuilder private var items: some View {
-        item("Este mes", color: tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+        item(monthName, color: tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
         if pace.monthsUsed > 0 {
             item(
                 "Media de \(pace.monthsUsed) meses",
@@ -524,6 +669,12 @@ private struct BudgetPaceLegend: View {
                 .lineLimit(1)
         }
     }
+}
+
+/// «Diciembre» o «Diciembre de 2026».
+private func budgetMonthName(_ month: Date, includesYear: Bool = false) -> String {
+    let style = Date.FormatStyle.dateTime.month(.wide).locale(Locale(identifier: "es_ES"))
+    return month.formatted(includesYear ? style.year() : style).sentenceCased
 }
 
 private func budgetTint(_ progress: Double) -> Color {

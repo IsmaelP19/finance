@@ -289,48 +289,26 @@ struct AddBudgetView: View {
             return
         }
 
-        let savedBudget: Budget
-
-        if let b = budgetToEdit {
-            // Cancel existing item notifications before replacing items
-            BudgetService.cancelAllNotifications(for: b)
-
-            b.totalAmount       = total
-            b.notifyAt80Percent = notifyAt80
-            b.notifyAt100Percent = notifyAt100
-            b.isActive          = isActive
-            b.updatedAt         = Date()
-
-            // Remove old items and replace with new ones
-            for old in b.items { modelContext.delete(old) }
-            b.items = buildBudgetItems(for: b)
-            savedBudget = b
-        } else {
-            let budget = Budget(
-                totalAmount: total,
-                isActive: isActive,
-                notifyAt80Percent: notifyAt80,
-                notifyAt100Percent: notifyAt100
-            )
-            modelContext.insert(budget)
-            budget.items = buildBudgetItems(for: budget)
-            savedBudget = budget
-        }
+        // Las líneas guardadas pueden sustituirse: sus avisos se recalculan abajo.
+        if let budgetToEdit { BudgetService.cancelAllNotifications(for: budgetToEdit) }
+        let savedBudget = BudgetHistory.save(
+            total: total,
+            allocations: draftItems.compactMap { draft in
+                draft.parsedAmount.map { (category: draft.category, amount: $0) }
+            },
+            isActive: isActive,
+            notifyAt80Percent: notifyAt80,
+            notifyAt100Percent: notifyAt100,
+            replacing: budgetToEdit,
+            in: modelContext
+        )
+        // Si falla, lo reintenta el guardado automático.
+        try? modelContext.save()
 
         if savedBudget.isActive && (savedBudget.notifyAt80Percent || savedBudget.notifyAt100Percent) {
             BudgetService.evaluateAndNotify(budget: savedBudget, movements: movements)
         }
 
         dismiss()
-    }
-
-    private func buildBudgetItems(for budget: Budget) -> [BudgetItem] {
-        draftItems.compactMap { draft in
-            guard let amount = draft.parsedAmount else { return nil }
-            let item = BudgetItem(allocatedAmount: amount, category: draft.category)
-            item.budget = budget
-            modelContext.insert(item)
-            return item
-        }
     }
 }

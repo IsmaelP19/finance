@@ -2,6 +2,11 @@
 
 Lo que ve quien instala Finance en SideStore o SideInstaller. Una sección por cada `AppVersion.current`, la más nueva arriba, con frases cortas y sin términos técnicos. `scripts/update_sidestore_source.py` las lleva a la fuente y a la GitHub Release; si una versión no se publicó, sus cambios se suman a la siguiente que sí.
 
+## 0.7.136
+
+- En el detalle del presupuesto puedes deslizar para ver los meses anteriores, con su gráfica y sus categorías.
+- Si cambias el presupuesto, los meses anteriores conservan el que tenían.
+
 ## 0.7.135
 
 - La app responde antes al abrirla, al cambiar de pestaña y al guardar un movimiento, sobre todo si tienes muchos.

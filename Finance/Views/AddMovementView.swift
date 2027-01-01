@@ -1486,7 +1486,7 @@ struct AddMovementView: View {
     }
 
     private func reevaluateBudgetNotifications(appending movement: Movement? = nil) {
-        guard let activeBudget = budgets.first(where: { $0.isActive }) else { return }
+        guard let activeBudget = BudgetHistory.current(in: budgets), activeBudget.isActive else { return }
 
         var updatedMovements = movements
         if let movement, !updatedMovements.contains(where: { $0.id == movement.id }) {

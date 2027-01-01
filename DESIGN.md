@@ -46,7 +46,7 @@ App personal de iPhone en español. Mínimo iOS 26. La pantalla debe poder leers
 - **Gasto: color de texto normal. Ingreso: verde. Transferencia: secundario.** El signo distingue, no el rojo.
 - Rojo: solo error, borrar, presupuesto superado, saldo negativo o pérdida de una inversión. Naranja: aviso que pide atención.
 - El color de una categoría o banco se usa solo en su icono y en gráficos.
-- Presupuesto: lleva siempre su gráfica del mes (este mes, media de otros meses y tope). No se sustituye por una barra.
+- Presupuesto: lleva siempre su gráfica del mes (este mes, media de otros meses y tope). No se sustituye por una barra. En el detalle se desliza entre meses; cada mes se compara con el presupuesto que tenía.
 - Los interruptores usan el color del sistema. Nunca rojo.
 
 ## 6. Formularios

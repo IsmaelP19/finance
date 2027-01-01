@@ -47,7 +47,7 @@ private struct ChartsDashboardData {
 
 /// Inicio: patrimonio actual, avisos, presupuesto, deudas, suscripciones y reparto del saldo.
 struct ChartsView: View {
-    let onSelectBudgetCategoryMovements: (UUID) -> Void
+    let onSelectBudgetCategoryMovements: (UUID, Date) -> Void
 
     @AppStorage(AppCurrency.storageKey) private var appCurrencyCode = AppCurrency.fallbackCode
     @AppStorage(HideBalances.storageKey) private var hideBalances = false
